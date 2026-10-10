@@ -52,3 +52,48 @@ def test_capture_matches_model_output():
     assert got["L1.attn.sdpa"].shape == (1, 7, 64)
     # the residual stream is consistent: attn_residual = layer input + o_proj output
     assert torch.equal(got["L1.attn_residual"], got["L0.mlp_residual"] + got["L1.attn.o"])
+
+
+def _replay_case(model, ref_caps, ids, sites, inv):
+    from crossmismatchbench.hf import replay_local
+
+    with torch.no_grad(), capture_steps(model, inv) as got:
+        model(input_ids=ids, use_cache=False)
+        local = replay_local(model, inv, sites, ref_caps, got, list(sites.ids()))
+    return got, local
+
+
+def test_replay_reproduces_the_forward_exactly(tmp_path):
+    """Same model, same device: local and accumulated outputs equal the reference bit for bit."""
+    from test_contract import small_site_list
+
+    sites, inv = small_site_list(tmp_path), load_inventory(HF_INV, 2)
+    model, ids = tiny_llama(), torch.randint(0, 97, (1, 7))
+    with torch.no_grad(), capture_steps(model, inv) as ref_caps:
+        model(input_ids=ids, use_cache=False)
+    got, local = _replay_case(model, dict(ref_caps), ids, sites, inv)
+    for s in sites.ids():
+        assert torch.equal(got[s], ref_caps[s]), s
+        assert torch.equal(local[s], ref_caps[s]), s
+
+
+def test_replay_localizes_a_perturbed_weight(tmp_path):
+    """Changing one weight row makes local mismatch appear at that step only, while
+    accumulated mismatch spreads downstream. (A one-ulp change on a single weight can
+    be absorbed by rounding at the next step, so the row is shifted by 0.5.)"""
+    from test_contract import small_site_list
+
+    sites, inv = small_site_list(tmp_path), load_inventory(HF_INV, 2)
+    model, ids = tiny_llama(), torch.randint(0, 97, (1, 7))
+    with torch.no_grad(), capture_steps(model, inv) as ref_caps:
+        model(input_ids=ids, use_cache=False)
+    ref_caps = dict(ref_caps)
+    w = model.model.layers[1].self_attn.k_proj.weight
+    with torch.no_grad():
+        w[0] += 0.5
+    got, local = _replay_case(model, ref_caps, ids, sites, inv)
+    local_diff = {s for s in sites.ids() if not torch.equal(local[s], ref_caps[s])}
+    acc_diff = {s for s in sites.ids() if not torch.equal(got[s], ref_caps[s])}
+    assert local_diff == {"L1.attn.k"}
+    assert {"L1.attn.k", "L1.attn.rope", "lm_head"} <= acc_diff
+    assert "L1.attn.q" not in acc_diff and "L0.mlp_residual" not in acc_diff

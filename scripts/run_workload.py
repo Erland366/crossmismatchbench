@@ -1,0 +1,132 @@
+"""Run one workload for one model on one stack and write its RunRecord (E4/E5).
+
+Usage (score mode on reference continuations, capturing all steps on 2 probe prompts):
+    python scripts/run_workload.py --run-dir runs/<id> --role target \
+        --model-path <snapshot dir> --model-id unsloth/Llama-3.1-8B-Instruct --revision <hash> \
+        --vendor amd --device-name MI210 --generation gen-a \
+        --component gemm=hipBLASLt:<ver>:cuBLAS --component model_impl=hf:5.13.0 \
+        --setting dtype=bf16 --setting attn=eager --setting batch_size=1 --setting kv_cache=false \
+        --workload-name smoke --track training --mode score --prompts prompts.json \
+        --continuations-from runs/<reference run> --probe-prompts 2 --capture-steps all \
+        --sites sites/llama-3.1-8b.yaml --inventory inventories/llama-3.1-8b/hf-mi210.yaml
+
+A prompts file is a JSON list of {"id", "input_ids"} or {"id", "text"}; text is
+tokenized with the model's tokenizer, add_special_tokens=True and no chat
+template. Every stack component and setting is given explicitly.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import torch
+
+from crossmismatchbench.executor import HFExecutor, PromptInput, environment, load_model
+from crossmismatchbench.inventory import load_inventory
+from crossmismatchbench.levels import Track, Vendor
+from crossmismatchbench.model import ModelSpec
+from crossmismatchbench.record import RunRecord, RunRole, write_record
+from crossmismatchbench.sites import load_site_list
+from crossmismatchbench.stack import Component, Stack
+from crossmismatchbench.workload import Capture, InputSet, Mode, Workload
+
+
+def parse_component(spec: str) -> Component:
+    """role=name:version[:counterpart_of]"""
+    role, rest = spec.split("=", 1)
+    parts = rest.split(":")
+    if len(parts) not in (2, 3):
+        raise SystemExit(f"--component {spec!r}: expected role=name:version[:counterpart_of]")
+    return Component(role, parts[0], parts[1], parts[2] if len(parts) == 3 else None)
+
+
+def load_prompts(path: Path, tokenizer, continuations: dict[str, list[int]] | None) -> list[PromptInput]:
+    raw = json.loads(path.read_text())
+    out = []
+    for p in raw:
+        ids = p["input_ids"] if "input_ids" in p else tokenizer(p["text"], add_special_tokens=True)["input_ids"]
+        cont = ()
+        if continuations is not None:
+            if p["id"] not in continuations:
+                raise SystemExit(f"no continuation for prompt {p['id']!r}")
+            cont = tuple(continuations[p["id"]])
+        out.append(PromptInput(p["id"], tuple(ids), cont))
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-dir", required=True, type=Path)
+    ap.add_argument("--role", required=True, choices=[r.value for r in RunRole])
+    ap.add_argument("--model-path", required=True, type=Path)
+    ap.add_argument("--model-id", required=True)
+    ap.add_argument("--revision", required=True)
+    ap.add_argument("--vendor", required=True, choices=[v.value for v in Vendor])
+    ap.add_argument("--device-name", required=True)
+    ap.add_argument("--generation", required=True)
+    ap.add_argument("--component", action="append", default=[], help="role=name:version[:counterpart_of]")
+    ap.add_argument("--setting", action="append", default=[], help="key=value")
+    ap.add_argument("--workload-name", required=True)
+    ap.add_argument("--track", required=True, choices=[t.value for t in Track])
+    ap.add_argument("--mode", required=True, choices=[m.value for m in Mode])
+    ap.add_argument("--prompts", required=True, type=Path)
+    ap.add_argument("--continuations-from", type=Path, help="run dir whose tokens.json gives score-mode continuations")
+    ap.add_argument("--max-new-tokens", type=int, default=0)
+    ap.add_argument("--top-k-saved", type=int, default=20)
+    ap.add_argument("--probe-prompts", type=int, default=0)
+    ap.add_argument("--capture-steps", default="none", help="none | all | comma-separated step ids")
+    ap.add_argument("--sites", type=Path)
+    ap.add_argument("--inventory", type=Path)
+    ap.add_argument("--device", default="cuda:0")
+    args = ap.parse_args()
+
+    settings = dict(s.split("=", 1) for s in args.setting)
+    stack = Stack(Vendor(args.vendor), args.device_name, args.generation,
+                  tuple(parse_component(c) for c in args.component), settings)
+    mode = Mode(args.mode)
+    model_spec = ModelSpec(args.model_id, args.revision)
+    model = load_model(args.model_path, settings, args.device)
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(args.model_path)
+    conts = None
+    if mode is Mode.SCORE:
+        if args.continuations_from is None:
+            raise SystemExit("score mode needs --continuations-from")
+        conts = json.loads((args.continuations_from / "tokens.json").read_text())
+    prompts = load_prompts(args.prompts, tok, conts)
+    prompt_hash = hashlib.sha256(args.prompts.read_bytes()).hexdigest()
+    workload = Workload(args.workload_name, Track(args.track), mode,
+                        InputSet(str(args.prompts), prompt_hash[:16], "file", len(prompts), "unspecified"),
+                        max_new_tokens=args.max_new_tokens, top_k_saved=args.top_k_saved)
+    steps = {"none": (), "all": None}.get(args.capture_steps, tuple(args.capture_steps.split(",")))
+    inventory = None
+    if steps != ():
+        if not (args.sites and args.inventory):
+            raise SystemExit("step capture needs --sites and --inventory")
+        sites = load_site_list(args.sites)
+        inventory = load_inventory(args.inventory, sites.n_layers)
+        inventory.validate_against(sites)
+    capture = Capture(probe_prompts=args.probe_prompts, steps=steps)
+
+    started = datetime.now(timezone.utc).isoformat()
+    outputs = HFExecutor(model, settings, inventory).run(workload, prompts, capture, args.run_dir)
+    env = environment()
+    env.update({"prompts_sha256": prompt_hash, "finished_at": datetime.now(timezone.utc).isoformat(),
+                "sites": str(args.sites or ""), "inventory": str(args.inventory or ""),
+                "continuations_from": str(args.continuations_from or "")})
+    record = RunRecord(run_id=args.run_dir.name, role=RunRole(args.role), created_at=started, model=model_spec,
+                       stack=stack, workload=workload, capture=capture, swaps=(), environment=env, outputs=outputs)
+    write_record(record, args.run_dir / "record.json")
+    print(f"wrote {args.run_dir / 'record.json'} ({len(prompts)} prompts, peak memory "
+          f"{torch.cuda.max_memory_allocated() / 2**30:.1f} GiB)" if torch.cuda.is_available() else "")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

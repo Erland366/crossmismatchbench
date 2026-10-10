@@ -22,12 +22,15 @@ from __future__ import annotations
 import collections
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from .inventory import CheckReport, InventoryEntry, OperatorInventory
+
+if TYPE_CHECKING:
+    from .sites import SiteList
 
 ATTENTION_SCOPE = "attention"
 _WRAPPED_PREFIX = "cmb_"
@@ -75,6 +78,19 @@ class ScopeTracker:
         self._handles.clear()
 
 
+@dataclass
+class AttentionCall:
+    """How one attention module last called its attention function, kept so replay can
+    call the same function with the same mask and arguments on reference inputs."""
+
+    fn: Callable
+    attention_mask: Any
+    kwargs: dict[str, Any]
+
+
+# attention calls seen by capture_steps, keyed by id() of the yielded capture dict
+captured_calls: dict[int, dict[str, AttentionCall]] = {}
+
 # The active tracker and capture callbacks, read by the wrapped attention function.
 _ACTIVE: dict[str, Any] = {"tracker": None, "on_attention": None}
 
@@ -105,7 +121,7 @@ def install_attention_wrapper(model: torch.nn.Module) -> str:
                 tracker.pop()
         cb = _ACTIVE["on_attention"]
         if cb is not None:
-            cb(module, query, key, out)
+            cb(module, query, key, out, AttentionCall(inner, attention_mask, kwargs))
         return out, weights
 
     AttentionInterface.register(_WRAPPED_PREFIX + backend, wrapped)
@@ -208,6 +224,8 @@ def capture_steps(
     install_attention_wrapper(model)
     modules = dict(model.named_modules())
     captured: dict[str, torch.Tensor] = {}
+    attention_calls: dict[str, AttentionCall] = {}
+    captured_calls[id(captured)] = attention_calls
     handles: list[Any] = []
     qk: dict[str, str] = {}
     att_out: dict[str, str] = {}
@@ -234,8 +252,9 @@ def capture_steps(
             raise ValueError(f"{e.impl_op}: unknown capture hook {hook!r}")
     names = {mod: name for name, mod in modules.items()}
 
-    def on_attention(module, query, key, out):
+    def on_attention(module, query, key, out, call):
         name = names[module]
+        attention_calls[name] = call
         if name in qk:
             captured[qk[name]] = torch.cat([query, key], dim=1).detach().clone()
         if name in att_out:
@@ -246,14 +265,25 @@ def capture_steps(
         yield captured
     finally:
         _ACTIVE["on_attention"] = None
+        captured_calls.pop(id(captured), None)
         for h in handles:
             h.remove()
 
 
+def _as_tensor(out: Any, step: str) -> torch.Tensor:
+    """A module output as one tensor: tuples of equal-shape tensors (rotary cos, sin) are
+    stacked on a new first dim; anything else ambiguous raises."""
+    if isinstance(out, torch.Tensor):
+        return out
+    if isinstance(out, tuple) and out and all(isinstance(t, torch.Tensor) for t in out):
+        if len({t.shape for t in out}) == 1:
+            return torch.stack(out)
+    raise TypeError(f"{step}: cannot capture module output of type {type(out).__name__}")
+
+
 def _store_output(captured: dict[str, torch.Tensor], step: str) -> Callable:
     def hook(mod, args, out):
-        t = out[0] if isinstance(out, tuple) else out
-        captured[step] = t.detach().clone()
+        captured[step] = _as_tensor(out, step).detach().clone()
 
     return hook
 
@@ -263,3 +293,72 @@ def _store_input(captured: dict[str, torch.Tensor], step: str) -> Callable:
         captured[step] = args[0].detach().clone()
 
     return hook
+
+
+def replay_local(
+    model: torch.nn.Module,
+    inventory: OperatorInventory,
+    sites: "SiteList",
+    reference: dict[str, torch.Tensor],
+    captured: dict[str, torch.Tensor],
+    steps: list[str],
+) -> dict[str, torch.Tensor]:
+    """Local outputs: each step recomputed on this model from the reference's tensors
+    for its inputs (CONTEXT.md "Replay"). Call inside the `capture_steps` block that
+    produced `captured`, after the forward, so attention calls can be repeated with
+    the same mask. Steps whose inputs are external (tokens, positions) get the same
+    inputs on both sides, so their local output is the captured one."""
+    import sys
+
+    from .sites import EXTERNAL_INPUTS, OperatorKind
+
+    modules = dict(model.named_modules())
+    calls = captured_calls.get(id(captured), {})
+    entries = {e.covers[0]: e for e in inventory.compute_entries() if len(e.covers) == 1}
+    device = next(model.parameters()).device
+    out: dict[str, torch.Tensor] = {}
+
+    def ref(step_id: str) -> torch.Tensor:
+        if step_id not in reference:
+            raise KeyError(f"replay needs the reference output of {step_id!r}, which was not captured")
+        return reference[step_id].to(device)
+
+    with torch.no_grad():
+        for s in steps:
+            step = sites.step(s)
+            if s not in entries:
+                raise ValueError(f"no single-step inventory entry for {s!r}")
+            rule = entries[s].capture
+            mod = modules[rule["module"]]
+            if set(step.inputs) & EXTERNAL_INPUTS:
+                out[s] = captured[s]
+            elif step.op is OperatorKind.RESIDUAL:
+                a, b = step.inputs
+                out[s] = ref(a) + ref(b)
+            elif step.op is OperatorKind.ACTIVATION:
+                parent = modules[rule["module"].rsplit(".", 1)[0]]
+                g, u = step.inputs
+                out[s] = parent.act_fn(ref(g)) * ref(u)
+            elif rule["hook"] == "attention_qk":
+                q_id, k_id, table_id = step.inputs
+                rope_fn = sys.modules[type(mod).__module__].apply_rotary_pos_emb
+                q, k, table = ref(q_id), ref(k_id), ref(table_id)
+                qh = q.view(*q.shape[:2], -1, mod.head_dim).transpose(1, 2)
+                kh = k.view(*k.shape[:2], -1, mod.head_dim).transpose(1, 2)
+                q2, k2 = rope_fn(qh, kh, table[0], table[1])
+                out[s] = torch.cat([q2, k2], dim=1)
+            elif rule["hook"] == "attention_out":
+                if rule["module"] not in calls:
+                    raise ValueError(f"{s}: attention of {rule['module']} was not called in this capture block")
+                call = calls[rule["module"]]
+                rope_id, v_id = step.inputs
+                qk, v = ref(rope_id), ref(v_id)
+                n_heads = mod.config.num_attention_heads
+                vh = v.view(*v.shape[:2], -1, mod.head_dim).transpose(1, 2)
+                o, _ = call.fn(mod, qk[:, :n_heads], qk[:, n_heads:], vh, call.attention_mask, **call.kwargs)
+                out[s] = o.reshape(*o.shape[:2], -1)
+            elif len(step.inputs) == 1:
+                out[s] = _as_tensor(mod.forward(ref(step.inputs[0])), s)
+            else:
+                raise ValueError(f"{s}: no replay rule for a {step.op.value} step with inputs {step.inputs}")
+    return out

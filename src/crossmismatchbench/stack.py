@@ -170,3 +170,13 @@ def _component_problems(ref: Stack, tgt: Stack, swap_roles: frozenset[str]) -> l
                 f"role {rc.role!r}: target {tc.name} {tc.version} is not declared a counterpart of {rc.name}"
             )
     return problems
+
+
+def stack_from_dict(d: Mapping[str, object]) -> Stack:
+    """Rebuild a Stack from its recorded JSON form (record.write_record)."""
+    comps = tuple(
+        Component(c["role"], c["name"], c["version"], c.get("counterpart_of"), bool(c.get("approximate", False)),
+                  c.get("note", ""))
+        for c in d["components"]  # type: ignore[union-attr]
+    )
+    return Stack(Vendor(d["vendor"]), str(d["device"]), str(d["generation"]), comps, dict(d["settings"]))  # type: ignore[arg-type]
