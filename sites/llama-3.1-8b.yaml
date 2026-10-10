@@ -1,0 +1,108 @@
+# Site list for the Llama-3.1-8B architecture (ADR 0010, Q50-Q53).
+# Steps are the model's math at operator level; attention is one step (Q51).
+# Written from transformers 5.13.0 models/llama/modeling_llama.py. Base and
+# Instruct checkpoints share this list; which checkpoint the benchmark uses is
+# open (docs/OPEN_QUESTIONS.md Q54).
+model: llama-3.1-8b
+revision: config of unsloth/Llama-3.1-8B-Instruct@4699cc75b550f9c6f3173fb80f4703b62d946aa5
+reference_impl: transformers==5.13.0 LlamaForCausalLM
+n_layers: 32
+dims: {d_model: 4096, n_heads: 32, n_kv_heads: 8, d_head: 128, d_ff: 14336, vocab: 128256}
+
+steps:
+  - id: embed
+    op: embedding
+    math: "h = E[tokens]"
+    inputs: [tokens]
+    shape: [B, T, d_model]
+  - id: rope_table
+    op: rotary
+    math: "cos, sin = cos/sin(positions * inv_freq_llama3), scaled by attention_scaling"
+    inputs: [positions]
+    shape: [B, T, d_head]
+
+first_layer_input: embed
+
+layer_steps:
+  - id: "L{i}.attn_norm"
+    op: norm
+    math: "a = RMSNorm(h; w_in, eps=1e-5)"
+    inputs: ["{layer_input}"]
+    shape: [B, T, d_model]
+  - id: "L{i}.attn.q"
+    op: gemm
+    math: "q = a Wq^T"
+    inputs: ["L{i}.attn_norm"]
+    shape: [B, T, n_heads*d_head]
+  - id: "L{i}.attn.k"
+    op: gemm
+    math: "k = a Wk^T"
+    inputs: ["L{i}.attn_norm"]
+    shape: [B, T, n_kv_heads*d_head]
+  - id: "L{i}.attn.v"
+    op: gemm
+    math: "v = a Wv^T"
+    inputs: ["L{i}.attn_norm"]
+    shape: [B, T, n_kv_heads*d_head]
+  - id: "L{i}.attn.rope"
+    op: rotary
+    math: "q' = q*cos + rotate_half(q)*sin; k' likewise"
+    inputs: ["L{i}.attn.q", "L{i}.attn.k", rope_table]
+    shape: [B, n_heads+n_kv_heads, T, d_head]
+  - id: "L{i}.attn.sdpa"
+    op: attention
+    math: "o = softmax(q' k'^T / sqrt(d_head) + causal_mask) v, GQA groups of 4"
+    inputs: ["L{i}.attn.rope", "L{i}.attn.v"]
+    shape: [B, T, n_heads*d_head]
+  - id: "L{i}.attn.o"
+    op: gemm
+    math: "y = o Wo^T"
+    inputs: ["L{i}.attn.sdpa"]
+    shape: [B, T, d_model]
+  - id: "L{i}.attn_residual"
+    op: residual
+    math: "h' = h + y"
+    inputs: ["{layer_input}", "L{i}.attn.o"]
+    shape: [B, T, d_model]
+  - id: "L{i}.mlp_norm"
+    op: norm
+    math: "m = RMSNorm(h'; w_post, eps=1e-5)"
+    inputs: ["L{i}.attn_residual"]
+    shape: [B, T, d_model]
+  - id: "L{i}.mlp.gate"
+    op: gemm
+    math: "g = m Wg^T"
+    inputs: ["L{i}.mlp_norm"]
+    shape: [B, T, d_ff]
+  - id: "L{i}.mlp.up"
+    op: gemm
+    math: "u = m Wu^T"
+    inputs: ["L{i}.mlp_norm"]
+    shape: [B, T, d_ff]
+  - id: "L{i}.mlp.act"
+    op: activation
+    math: "s = silu(g) * u"
+    inputs: ["L{i}.mlp.gate", "L{i}.mlp.up"]
+    shape: [B, T, d_ff]
+  - id: "L{i}.mlp.down"
+    op: gemm
+    math: "d = s Wd^T"
+    inputs: ["L{i}.mlp.act"]
+    shape: [B, T, d_model]
+  - id: "L{i}.mlp_residual"
+    op: residual
+    math: "h'' = h' + d"
+    inputs: ["L{i}.attn_residual", "L{i}.mlp.down"]
+    shape: [B, T, d_model]
+
+final_steps:
+  - id: final_norm
+    op: norm
+    math: "f = RMSNorm(h_last; w_final, eps=1e-5)"
+    inputs: ["{last_layer}"]
+    shape: [B, T, d_model]
+  - id: lm_head
+    op: lm_head
+    math: "z = f W_lm^T (untied)"
+    inputs: [final_norm]
+    shape: [B, T, vocab]

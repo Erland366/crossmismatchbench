@@ -8,13 +8,36 @@ GPU is a `Protocol` with no implementation yet.
 | Pipeline step | Module | Main types |
 |---|---|---|
 | Model | `model.py` | `ModelSpec` (revision must be pinned), `StructuralVariant` |
-| Decompose | `inventory.py` | `Decomposer` protocol, `OperatorInventory`, `OperatorCall` (keyed by `site`) |
-| Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007 on construction) |
+| Decompose: site list | `sites.py`, `sites/<model>.yaml` | `SiteList`, `Step`, `OperatorKind`, `load_site_list` |
+| Decompose: inventory | `inventory.py`, `inventories/<model>/<impl>-<device>.yaml` | `OperatorInventory`, `InventoryEntry`, `compared_sites`, `CheckReport`, `InventoryChecker` |
+| Implementation adapter | `adapter.py` | `ImplementationAdapter` protocol, `check_value_preserving` |
+| HF implementation | `hf.py` | scope tracking, `trace_aten`, `HFInventoryChecker`, `capture_steps` |
+| L0 probe | `probe.py` | `L0Features`, `L0Case`, `L0Probe` protocol |
+| Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007/0009), `CalibrationPair` |
 | Run the workload | `workload.py` | `Workload`, `InputSet`, `Capture`, `Executor` protocol, `Outputs` |
 | Measure | `metrics.py` | `MetricFamily`, `FamilyMetric` protocol, `FamilyResult`, `NoiseFloor` |
 | Drill down | `drilldown.py` | `Replayer` protocol, `SiteMismatch` (local vs accumulated) |
 | Swap | `swap.py` | `Swap` (target side: components; both sides: settings), `SwapPath`, `apply` |
-| Record | `record.py` | `RunRecord`, `ComparisonRecord`, `write_record` (refuses to overwrite) |
+| Record | `record.py` | `RunRecord`, `ComparisonRecord`, `ReferencePack`, `write_record` (refuses to overwrite) |
+
+Scripts: `scripts/check_inventory.py` traces one real forward and checks an HF
+inventory is complete (exit code 1 otherwise).
+
+## Decomposition (ADR 0010)
+
+1. A **site list** (`sites/<model>.yaml`) names the model's math steps at
+   operator level. Layer steps are a template repeated `n_layers` times.
+2. An **operator inventory** per implementation and device lists what the code
+   runs, which steps each operation covers, whether its output can be
+   captured, and implementation-specific `match` and `capture` rules.
+3. `validate_against` checks every step is covered by exactly one operation.
+   The completeness check (`HFInventoryChecker` for HF) traces a real forward;
+   every executed op with a floating-point output must match one entry or be
+   value-preserving.
+4. `compared_sites(sites, reference_inventory, target_inventory)` derives the
+   groups of steps a pair can compare. Steps fused on either side are grouped,
+   and a group whose outputs are not capturable on both sides merges into its
+   consumers.
 
 ## Rules the code enforces
 
@@ -30,7 +53,5 @@ GPU is a `Protocol` with no implementation yet.
 
 ## Deliberately open
 
-- Decomposition: `InventorySource` is `manual` or `traced`. Both satisfy
-  `Decomposer`, so the abstraction question is not settled in code.
 - Audience (vendor-strict vs industry): `MatchedPair` currently implements the
   strict rule.

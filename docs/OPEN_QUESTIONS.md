@@ -56,6 +56,8 @@ Working list only; resolved answers move into CONTEXT.md (terms) or docs/adr/ (d
 | Q51 | Granularity of the site list | Operator level; attention one step; internals only for deliberately unfused runs later | DECIDED (a) (2026-10-10) |
 | Q52 | Completeness check | Trace executed ops (PyTorch dispatch on HF; TT-NN op capture, to verify); unmapped ops must be value-preserving; implementation-introduced numeric ops listed | DECIDED (2026-10-10) |
 | Q53 | File format | YAML site list and inventories in repo, versioned with model revision, part of the contract | DECIDED (2026-10-10) |
+| Q54 | Which Llama-3.1-8B checkpoint: base (meta-llama/Llama-3.1-8B) or Instruct? | Not decided by agent. Site list and HF inventory are identical for both; the local copy is unsloth/Llama-3.1-8B-Instruct@4699cc7 | OPEN (raised 2026-10-11 during E2) |
+| Q55 | On which prompts are full-vocabulary logits saved (bitwise and value families need them; 128,256 values per position) | Not decided by agent. Executor saves them for the first `probe_prompts` prompts; families report their denominators | OPEN (raised 2026-10-11 during E4) |
 
 ## Notes from reading DriftBench
 - PRI = XGBoost on 19 one-hot identity columns + 36 pairwise interactions + 1 undescribed derived feature; target = flip rate vs H100/FP16/vLLM over 420 (config, workload) rows.

@@ -3,10 +3,12 @@ name = "crossmismatchbench"
 version = "0.0.0"
 description = "Trace cross-vendor (NVIDIA vs AMD) mismatch from model outputs down to operators."
 requires-python = ">=3.11"
-dependencies = []
+# torch is installed per vendor (CUDA or ROCm build of the same version), so it is not listed here.
+dependencies = ["pyyaml>=6", "numpy>=1.26"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+hf = ["transformers==5.13.0", "safetensors>=0.4"]
 
 [build-system]
 requires = ["hatchling"]

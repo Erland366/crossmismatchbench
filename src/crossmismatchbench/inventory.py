@@ -1,78 +1,244 @@
-"""Operator inventory: the operations a model actually runs in one step.
+"""Operator inventories and the compared sites derived from two of them (ADR 0010).
 
-Open question (proposal, "Open questions"): whether decomposition is
-model-agnostic (traced automatically) or done by hand for several models.
-Both produce the same OperatorInventory through the Decomposer protocol, and
-the inventory records which way it was made, so the choice stays open.
+An operator inventory lists what one model implementation actually runs on one
+stack, and which site-list steps each operation covers. Inventories are YAML
+files written by hand and checked complete by tracing a real run
+(`InventoryChecker`). Where a pair can be compared is computed by
+`compared_sites`, never chosen by hand.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Protocol
+from pathlib import Path
+from typing import Any, Mapping, Protocol
 
-if TYPE_CHECKING:
-    from .model import ModelSpec
-    from .stack import Stack
-    from .workload import Workload
+import yaml
 
-
-class OperatorKind(str, Enum):
-    GEMM = "gemm"
-    GROUPED_GEMM = "grouped_gemm"
-    ATTENTION = "attention"
-    NORM = "norm"
-    SOFTMAX = "softmax"
-    ROTARY = "rotary"
-    ACTIVATION = "activation"
-    ROUTER = "router"
-    EMBEDDING = "embedding"
-    LM_HEAD = "lm_head"
-    SAMPLING = "sampling"
-    OTHER = "other"
+from .sites import SiteList, expand_layers
 
 
-class InventorySource(str, Enum):
-    MANUAL = "manual"
-    TRACED = "traced"
+class EntryKind(str, Enum):
+    COMPUTE = "compute"  # computes the steps it covers
+    INTRODUCED = "introduced"  # implementation-introduced numeric operation, attached to one step
 
 
 @dataclass(frozen=True)
-class OperatorCall:
-    """One operator call site.
+class InventoryEntry:
+    """One operation the implementation runs.
 
-    `site` is a stable name used everywhere else (replay, drill-down, swaps),
-    e.g. "model.layers.3.self_attn.q_proj". `kernel` is the kernel that ran
-    on the stack the inventory was recorded on, when known.
+    `match` and `capture` are implementation-specific: the rule the
+    completeness check uses to recognise this operation in a trace (module
+    scope and ATen ops for HF, TT-NN op names for Tenstorrent), and how the
+    executor captures its output.
     """
 
-    site: str
-    kind: OperatorKind
-    layer: int | None
-    input_shapes: tuple[tuple[int, ...], ...]
-    dtype: str
-    calls_per_step: int = 1
+    impl_op: str
+    covers: tuple[str, ...]
+    capturable: bool
+    kind: EntryKind = EntryKind.COMPUTE
     kernel: str | None = None
+    shapes: tuple[tuple[int, ...], ...] = ()
+    format: str = ""
+    match: Any = field(default_factory=dict)
+    capture: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class OperatorInventory:
-    model: "ModelSpec"
+    model: str
+    implementation: str
     stack_device: str
-    source: InventorySource
-    ops: tuple[OperatorCall, ...]
+    entries: tuple[InventoryEntry, ...]
+    value_preserving: tuple[str, ...] = ()
 
-    def __post_init__(self) -> None:
-        sites = [o.site for o in self.ops]
-        if len(sites) != len(set(sites)):
-            raise ValueError("operator inventory has duplicate sites")
+    def compute_entries(self) -> tuple[InventoryEntry, ...]:
+        return tuple(e for e in self.entries if e.kind is EntryKind.COMPUTE)
 
-    def by_kind(self, kind: OperatorKind) -> tuple[OperatorCall, ...]:
-        return tuple(o for o in self.ops if o.kind is kind)
+    def validate_against(self, sites: SiteList) -> None:
+        """Every step is covered by exactly one compute entry; fails loudly otherwise."""
+        ids = set(sites.ids())
+        problems: list[str] = []
+        if self.model != sites.model:
+            problems.append(f"inventory is for {self.model}, site list for {sites.model}")
+        owner: dict[str, str] = {}
+        for e in self.entries:
+            unknown = [c for c in e.covers if c not in ids]
+            if unknown:
+                problems.append(f"{e.impl_op}: covers unknown steps {unknown}")
+            if e.kind is EntryKind.INTRODUCED:
+                if len(e.covers) != 1:
+                    problems.append(f"{e.impl_op}: an introduced op attaches to exactly one step")
+                continue
+            for c in e.covers:
+                if c in owner:
+                    problems.append(f"step {c!r} covered by both {owner[c]} and {e.impl_op}")
+                owner[c] = e.impl_op
+        missing = [s for s in sites.ids() if s not in owner]
+        if missing:
+            problems.append(f"steps not covered by any operation: {missing[:8]}{' ...' if len(missing) > 8 else ''}")
+        if problems:
+            raise ValueError(
+                f"inventory {self.implementation} on {self.stack_device} does not fit the site list:\n  - "
+                + "\n  - ".join(problems)
+            )
+
+    def exposed(self, sites: SiteList) -> frozenset[str]:
+        """Steps whose output this implementation can capture: outputs of capturable
+        entries that are not consumed inside the same entry."""
+        consumers = sites.consumers()
+        out: set[str] = set()
+        for e in self.compute_entries():
+            if not e.capturable:
+                continue
+            inside = set(e.covers)
+            out.update(c for c in e.covers if not inside.issuperset(consumers[c]) or not consumers[c])
+        return frozenset(out)
 
 
-class Decomposer(Protocol):
-    """Breaks a model into its operator inventory on one stack for one workload."""
+def _entry(d: dict[str, Any]) -> InventoryEntry:
+    unknown = set(d) - {"impl_op", "covers", "capturable", "kind", "kernel", "shapes", "format", "match", "capture"}
+    if unknown:
+        raise ValueError(f"inventory entry {d.get('impl_op')!r} has unknown fields {sorted(unknown)}")
+    return InventoryEntry(
+        impl_op=d["impl_op"],
+        covers=tuple(d["covers"]),
+        capturable=bool(d["capturable"]),
+        kind=EntryKind(d.get("kind", "compute")),
+        kernel=d.get("kernel"),
+        shapes=tuple(tuple(s) for s in d.get("shapes", ())),
+        format=d.get("format", ""),
+        match=d.get("match", {}),
+        capture=d.get("capture", {}),
+    )
 
-    def decompose(self, model: "ModelSpec", stack: "Stack", workload: "Workload") -> OperatorInventory: ...
+
+def load_inventory(path: Path, n_layers: int) -> OperatorInventory:
+    raw = yaml.safe_load(Path(path).read_text())
+    items = list(raw.get("entries", []))
+    items += expand_layers(raw.get("layer_entries", []), n_layers, first_input="")
+    items += list(raw.get("final_entries", []))
+    return OperatorInventory(
+        model=raw["model"],
+        implementation=raw["implementation"],
+        stack_device=raw["stack_device"],
+        entries=tuple(_entry(d) for d in items),
+        value_preserving=tuple(raw.get("value_preserving", ())),
+    )
+
+
+@dataclass(frozen=True)
+class ComparedSite:
+    """A step or group of consecutive steps compared for one pair.
+
+    `outputs` are the steps whose tensors are compared (the group's outputs
+    used outside it); `introduced` names implementation-introduced numeric
+    operations, from either side, that act inside the group.
+    """
+
+    steps: tuple[str, ...]
+    outputs: tuple[str, ...]
+    introduced: tuple[str, ...] = ()
+
+    @property
+    def id(self) -> str:
+        return self.steps[0] if len(self.steps) == 1 else f"{self.steps[0]}..{self.steps[-1]}"
+
+
+def compared_sites(sites: SiteList, reference: OperatorInventory, target: OperatorInventory) -> tuple[ComparedSite, ...]:
+    """Derive where a pair can be compared (ADR 0010).
+
+    Steps fused into one operation on either side are grouped. A group whose
+    outputs are not capturable on both sides is merged with the groups that
+    consume those outputs, until every group ends where both sides expose a
+    tensor. The model's last step must be exposed on both sides.
+    """
+    reference.validate_against(sites)
+    target.validate_against(sites)
+    order = {s: n for n, s in enumerate(sites.ids())}
+    consumers = sites.consumers()
+    exposed = reference.exposed(sites) & target.exposed(sites)
+
+    parent = {s: s for s in order}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> bool:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return False
+        parent[max(ra, rb, key=order.__getitem__)] = min(ra, rb, key=order.__getitem__)
+        return True
+
+    for inv in (reference, target):
+        for e in inv.compute_entries():
+            for c in e.covers[1:]:
+                union(e.covers[0], c)
+
+    changed = True
+    while changed:
+        changed = False
+        for block in _blocks(order, find).values():
+            members = set(block)
+            for s in block:
+                outside = [c for c in consumers[s] if c not in members]
+                is_output = bool(outside) or not consumers[s]
+                if not is_output or s in exposed:
+                    continue
+                if not consumers[s]:
+                    raise ValueError(f"final step {s!r} is not capturable on both sides; nothing can be compared")
+                for c in outside:
+                    changed |= union(s, c)
+
+    introduced: dict[str, list[str]] = {}
+    for inv in (reference, target):
+        for e in inv.entries:
+            if e.kind is EntryKind.INTRODUCED:
+                introduced.setdefault(find(e.covers[0]), []).append(f"{inv.implementation}:{e.impl_op}")
+
+    out: list[ComparedSite] = []
+    for root, block in sorted(_blocks(order, find).items(), key=lambda kv: order[kv[0]]):
+        members = set(block)
+        outputs = tuple(s for s in block if any(c not in members for c in consumers[s]) or not consumers[s])
+        out.append(ComparedSite(tuple(block), outputs, tuple(introduced.get(root, ()))))
+    return tuple(out)
+
+
+def _blocks(order: dict[str, int], find) -> dict[str, list[str]]:
+    blocks: dict[str, list[str]] = {}
+    for s in sorted(order, key=order.__getitem__):
+        blocks.setdefault(find(s), []).append(s)
+    return blocks
+
+
+@dataclass(frozen=True)
+class CheckReport:
+    """Result of tracing a real run against an inventory (Q52)."""
+
+    implementation: str
+    traced_ops: int
+    unmapped: tuple[str, ...]  # executed ops that match no entry and are not value-preserving
+    unused_entries: tuple[str, ...]  # entries no executed op matched
+
+    @property
+    def complete(self) -> bool:
+        return not self.unmapped and not self.unused_entries
+
+    def raise_if_incomplete(self) -> None:
+        if not self.complete:
+            raise ValueError(
+                f"inventory {self.implementation} is incomplete ({self.traced_ops} traced ops):\n"
+                f"  unmapped executed ops: {list(self.unmapped)[:20]}\n"
+                f"  entries never executed: {list(self.unused_entries)[:20]}"
+            )
+
+
+class InventoryChecker(Protocol):
+    """Traces a real run of one implementation and checks its inventory is complete."""
+
+    def check(self, inventory: OperatorInventory) -> CheckReport: ...

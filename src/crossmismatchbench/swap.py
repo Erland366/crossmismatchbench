@@ -65,9 +65,14 @@ def apply(pair: MatchedPair, swap: Swap) -> MatchedPair:
     """Return the pair after one swap step; raises if the result is not matched."""
     if swap.side is Side.TARGET:
         added = {c.role for c in swap.components} - pair.reference.roles()
-        return MatchedPair(pair.reference, _with_components(pair.target, swap.components), pair.swap_roles | added)
+        return MatchedPair(
+            pair.reference, _with_components(pair.target, swap.components), pair.swap_roles | added, pair.cross_generation
+        )
     return MatchedPair(
-        _with_settings(pair.reference, swap.settings), _with_settings(pair.target, swap.settings), pair.swap_roles
+        _with_settings(pair.reference, swap.settings),
+        _with_settings(pair.target, swap.settings),
+        pair.swap_roles,
+        pair.cross_generation,
     )
 
 

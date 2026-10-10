@@ -47,15 +47,17 @@ class Workload:
 
 @dataclass(frozen=True)
 class Capture:
-    """What to record inside the model beyond the outputs, for drill-down.
+    """What to record beyond top-K outputs, on the first `probe_prompts` prompts only.
 
-    Sites name entries of the operator inventory. Replay needs the reference's
-    inputs at those sites, so they are recorded on the probe subset only.
+    `steps` are site-list step ids whose output tensors are captured in score
+    mode (ADR 0010); an empty tuple captures none, and None captures every
+    step. `full_logits` saves the full-vocabulary logits of the probe prompts,
+    which the bitwise and value families need.
     """
 
-    layer_hidden_states: bool = True
-    operator_sites: tuple[str, ...] = ()
     probe_prompts: int = 0
+    steps: tuple[str, ...] | None = ()
+    full_logits: bool = True
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ class Outputs:
     top_k: Path  # top-K ids and logits per position
     task_scores: Path | None  # per-prompt correctness, when the workload has labels
     probe_logits: Path | None  # full logits on the probe subset
-    captures: Path | None  # hidden states and operator inputs/outputs per Capture
+    captures: Path | None  # step outputs on the probe subset, per Capture
 
 
 class Executor(Protocol):

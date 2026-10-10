@@ -64,6 +64,27 @@ class ComparisonRecord:
     drilldown: tuple[SiteMismatch, ...] = ()
 
 
+@dataclass(frozen=True)
+class ReferencePack:
+    """Released NVIDIA reference outputs for one model and workload (Q47, CONTEXT.md).
+
+    `files` maps an artifact role ("tokens", "top_k", "probe_logits",
+    "step_inputs") to a path relative to the pack directory; `sha256` holds
+    each file's hash. The site list and inventory it was captured with are
+    named so a target can check it uses the same steps.
+    """
+
+    pack_id: str
+    reference_run: str
+    model: ModelSpec
+    workload: Workload
+    reference_stack: Stack
+    site_list: str
+    inventory: str
+    files: Mapping[str, str]
+    sha256: Mapping[str, str]
+
+
 def _to_jsonable(obj: Any) -> Any:
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         return {f.name: _to_jsonable(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
@@ -81,7 +102,7 @@ def _to_jsonable(obj: Any) -> Any:
     raise TypeError(f"cannot record value of type {type(obj).__name__}: {obj!r}")
 
 
-def write_record(record: RunRecord | ComparisonRecord, path: Path) -> None:
+def write_record(record: RunRecord | ComparisonRecord | ReferencePack, path: Path) -> None:
     """Write a record once. Refuses to overwrite: records are immutable receipts."""
     if path.exists():
         raise FileExistsError(f"record already exists, refusing to overwrite: {path}")
