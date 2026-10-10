@@ -58,6 +58,10 @@ Working list only; resolved answers move into CONTEXT.md (terms) or docs/adr/ (d
 | Q53 | File format | YAML site list and inventories in repo, versioned with model revision, part of the contract | DECIDED (2026-10-10) |
 | Q54 | Which Llama-3.1-8B checkpoint: base (meta-llama/Llama-3.1-8B) or Instruct? | Not decided by agent. Site list and HF inventory are identical for both; the local copy is unsloth/Llama-3.1-8B-Instruct@4699cc7 | OPEN (raised 2026-10-11 during E2) |
 | Q55 | On which prompts are full-vocabulary logits saved (bitwise and value families need them; 128,256 values per position) | Not decided by agent. Executor saves them for the first `probe_prompts` prompts; families report their denominators | OPEN (raised 2026-10-11 during E4) |
+| Q56 | Attention backend on both sides (eager as in ICLR, or sdpa) | Not decided by agent. Executor requires `attn` explicitly; the HF inventory is complete for both | OPEN (raised 2026-10-11 during E4) |
+| Q57 | MATH variant (original hendrycks/competition_math is gone) | Candidates with pinned revisions in docs/WORKLOADS.md | OPEN (raised 2026-10-11 during E9) |
+| Q58 | Safety set and refusal judge | Candidates with pinned revisions in docs/WORKLOADS.md | OPEN (raised 2026-10-11 during E9) |
+| Q59 | Prompt format: chat template, answer extraction, questions per dataset, training-track corpus | See docs/WORKLOADS.md | OPEN (raised 2026-10-11 during E9) |
 
 ## Notes from reading DriftBench
 - PRI = XGBoost on 19 one-hot identity columns + 36 pairwise interactions + 1 undescribed derived feature; target = flip rate vs H100/FP16/vLLM over 420 (config, workload) rows.

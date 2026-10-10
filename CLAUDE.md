@@ -9,10 +9,11 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/proposal/main.tex` | The proposal, written as a story (current version, mirrors the Overleaf project) |
 | `docs/proposal/proposal_detailed.tex` | Earlier, more detailed version with formulas, experiment table E1-E7 and controls |
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
+| `docs/WORKLOADS.md` | Pinned dataset revisions and the open workload choices (Q57-Q59) |
 | `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
 | `docs/CONTEXT.md` | Glossary. Use these terms; the `_Avoid_` lines list words not to use |
 | `docs/adr/` | Decision records 0001-0010, with the reasoning behind each decision |
-| `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q49 with status, plus a novelty check of prior work |
+| `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q59 with status, plus a novelty check of prior work |
 | `docs/prior_work/iclr2027_submission.pdf`, `iclr2027_source/` | Our ICLR paper (submitted version) and its LaTeX source |
 | `docs/prior_work/preprint_final.pdf` | Later preprint version of the same paper (2026-10-04) |
 | `docs/prior_work/driftbench_mlsys2026.pdf` | DriftBench (Vitale, MLSys 2026), the closest benchmark |
