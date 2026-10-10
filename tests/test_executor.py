@@ -1,0 +1,79 @@
+import json
+from pathlib import Path
+
+import pytest
+import torch
+from safetensors.torch import load_file
+
+from crossmismatchbench.executor import HFExecutor, PromptInput
+from crossmismatchbench.inventory import load_inventory
+from crossmismatchbench.levels import Track
+from crossmismatchbench.metrics import logit_case_stats
+from crossmismatchbench.workload import Capture, InputSet, Mode, Workload
+
+from test_hf import HF_INV, tiny_llama
+
+SETTINGS = {"dtype": "bf16", "attn": "sdpa", "batch_size": "1", "kv_cache": "false"}
+INPUTS = InputSet("synthetic", "none", "test", 2, "test")
+PROMPTS = [PromptInput("a/1", (1, 5, 9, 2), (7, 7, 3)), PromptInput("b/2", (4, 4), (8, 1, 2, 6))]
+
+
+def executor(device="cpu", **over):
+    model = tiny_llama().to(device)
+    model.generation_config.eos_token_id = 96
+    return HFExecutor(model, {**SETTINGS, **over}, load_inventory(HF_INV, 2))
+
+
+def test_settings_are_required():
+    with pytest.raises(ValueError, match="never defaults"):
+        HFExecutor(tiny_llama(), {"dtype": "bf16"})
+    with pytest.raises(ValueError, match="attention"):
+        executor(attn="eager")
+
+
+def test_score_mode_writes_topk_probe_and_captures(tmp_path):
+    wl = Workload("t", Track.TRAINING, Mode.SCORE, INPUTS, top_k_saved=5)
+    out = executor().run(wl, PROMPTS, Capture(probe_prompts=1, steps=None), tmp_path / "run")
+    top = load_file(str(out.top_k))
+    assert top["a__1/indices"].shape == (3, 5) and top["b__2/indices"].shape == (4, 5)
+    probe = load_file(str(out.probe_logits))
+    assert list(probe) == ["a__1"] and probe["a__1"].shape == (3, 97)
+    caps = load_file(str(out.captures / "a__1.safetensors"))
+    assert len(caps) == 32
+    # the logits row that predicts continuation token j comes from position len(input)-1+j
+    assert torch.equal(caps["lm_head"][0, 3:6], probe["a__1"])
+
+
+def test_generate_modes_agree_with_and_without_cache(tmp_path):
+    wl = Workload("g", Track.INFERENCE, Mode.GENERATE, INPUTS, max_new_tokens=6, top_k_saved=5)
+    a = executor(kv_cache="false").run(wl, PROMPTS, Capture(probe_prompts=2), tmp_path / "nocache")
+    toks = json.loads(a.tokens.read_text())
+    assert all(1 <= len(v) <= 6 for v in toks.values())
+    b = executor(kv_cache="true").run(wl, PROMPTS, Capture(probe_prompts=2), tmp_path / "cache")
+    assert json.loads(b.tokens.read_text()) == toks
+
+
+def test_self_repeat_is_bit_identical(tmp_path):
+    wl = Workload("t", Track.TRAINING, Mode.SCORE, INPUTS, top_k_saved=5)
+    ex = executor()
+    r1 = load_file(str(ex.run(wl, PROMPTS, Capture(probe_prompts=2), tmp_path / "r1").probe_logits))
+    r2 = load_file(str(ex.run(wl, PROMPTS, Capture(probe_prompts=2), tmp_path / "r2").probe_logits))
+    for key in r1:
+        s = logit_case_stats(r1[key], r2[key])
+        assert s["equal_bits"] == r1[key].numel()
+
+
+def test_refuses_to_overwrite_a_run(tmp_path):
+    wl = Workload("t", Track.TRAINING, Mode.SCORE, INPUTS, top_k_saved=5)
+    ex = executor()
+    ex.run(wl, PROMPTS, Capture(), tmp_path / "r")
+    with pytest.raises(FileExistsError):
+        ex.run(wl, PROMPTS, Capture(), tmp_path / "r")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_score_mode_on_gpu(tmp_path):
+    wl = Workload("t", Track.TRAINING, Mode.SCORE, INPUTS, top_k_saved=5)
+    out = executor("cuda:0").run(wl, PROMPTS, Capture(probe_prompts=1, steps=("L1.attn.sdpa",)), tmp_path / "gpu")
+    caps = load_file(str(out.captures / "a__1.safetensors"))
+    assert list(caps) == ["L1.attn.sdpa"]

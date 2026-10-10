@@ -14,8 +14,8 @@ GPU is a `Protocol` with no implementation yet.
 | HF implementation | `hf.py` | scope tracking, `trace_aten`, `HFInventoryChecker`, `capture_steps` |
 | L0 probe | `probe.py` | `L0Features`, `L0Case`, `L0Probe` protocol |
 | Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007/0009), `CalibrationPair` |
-| Run the workload | `workload.py` | `Workload`, `InputSet`, `Capture`, `Executor` protocol, `Outputs` |
-| Measure | `metrics.py` | `MetricFamily`, `FamilyMetric` protocol, `FamilyResult`, `NoiseFloor` |
+| Run the workload | `workload.py`, `executor.py` | `Workload`, `InputSet`, `Capture`, `Executor` protocol, `Outputs`; `HFExecutor` (score and generate modes, step captures), `PromptInput`, `environment()` |
+| Measure | `metrics.py` | the ICLR definitions: `logit_case_stats`, `topk_case_stats`, `router_case_stats`, `rollout_stats`, `task_stats`, `site_value_stats`, `fragility`, `summarize` (paired bootstrap), `family_results` |
 | Drill down | `drilldown.py` | `Replayer` protocol, `SiteMismatch` (local vs accumulated) |
 | Swap | `swap.py` | `Swap` (target side: components; both sides: settings), `SwapPath`, `apply` |
 | Record | `record.py` | `RunRecord`, `ComparisonRecord`, `ReferencePack`, `write_record` (refuses to overwrite) |

@@ -1,0 +1,208 @@
+"""HF/PyTorch executor: runs one workload for one model on one stack (Q33, ADR 0010).
+
+Settings it requires on the stack (never defaulted, since each changes results):
+    dtype        "bf16" | "fp16" | "fp32"
+    attn         an HF attention implementation, e.g. "eager" (ICLR runs) or "sdpa"
+    batch_size   "1" (the only supported value for now)
+    kv_cache     "true" | "false", used by generate mode
+
+Score mode is teacher-forced: each prompt is its input tokens followed by
+fixed continuation tokens, and the logits that predict the continuation are
+recorded, one forward per prompt, without a KV cache. Generate mode is greedy
+decoding until an end-of-sequence token or `max_new_tokens`.
+
+Artifacts written to the run directory:
+    top_k.safetensors         "<prompt>/indices" (int64), "<prompt>/values" (model dtype), [positions, K]
+    tokens.json               generate mode: generated tokens per prompt
+    probe_logits.safetensors  full logits [positions, vocab] for the probe prompts
+    captures/<prompt>.safetensors  step outputs for the probe prompts (score mode only)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+import torch
+from safetensors.torch import save_file
+
+from .inventory import OperatorInventory
+from .workload import Capture, Mode, Outputs, Workload
+
+DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
+REQUIRED_SETTINGS = ("dtype", "attn", "batch_size", "kv_cache")
+
+
+@dataclass(frozen=True)
+class PromptInput:
+    """One prompt as token ids. `continuation` is the fixed text scored in score mode."""
+
+    id: str
+    input_ids: tuple[int, ...]
+    continuation: tuple[int, ...] = ()
+
+
+def safe_key(prompt_id: str) -> str:
+    return prompt_id.replace("/", "__")
+
+
+def environment() -> dict[str, str]:
+    """Captured, never typed by hand (RunRecord.environment)."""
+    env = {
+        "torch": torch.__version__,
+        "hip": str(torch.version.hip),
+        "cuda": str(torch.version.cuda),
+        "python": platform.python_version(),
+        "hostname": platform.node(),
+        "tf32_matmul": str(torch.backends.cuda.matmul.allow_tf32),
+        "deterministic_algorithms": str(torch.are_deterministic_algorithms_enabled()),
+    }
+    try:
+        import transformers
+
+        env["transformers"] = transformers.__version__
+    except ImportError:
+        pass
+    if torch.cuda.is_available():
+        env["device_name"] = torch.cuda.get_device_name(0)
+        env["visible_devices"] = os.environ.get("HIP_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES", ""))
+    try:
+        repo = Path(__file__).resolve().parents[2]
+        env["git_commit"] = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+        env["git_dirty"] = str(bool(dirty.stdout.strip()))
+    except (OSError, subprocess.CalledProcessError):
+        env["git_commit"] = "unknown"
+    return env
+
+
+def check_settings(settings: dict[str, str]) -> None:
+    missing = [k for k in REQUIRED_SETTINGS if k not in settings]
+    if missing:
+        raise ValueError(f"stack settings lack {missing}; the executor never defaults them")
+    if settings["dtype"] not in DTYPES:
+        raise ValueError(f"unsupported dtype {settings['dtype']!r}")
+    if settings["batch_size"] != "1":
+        raise ValueError("only batch_size 1 is supported so far")
+    if settings["kv_cache"] not in ("true", "false"):
+        raise ValueError(f"kv_cache must be 'true' or 'false', got {settings['kv_cache']!r}")
+
+
+class HFExecutor:
+    """Executes on an already-loaded HF causal LM (load it with `load_model`)."""
+
+    def __init__(self, model: torch.nn.Module, settings: dict[str, str], inventory: OperatorInventory | None = None):
+        check_settings(settings)
+        if model.dtype != DTYPES[settings["dtype"]]:
+            raise ValueError(f"model is {model.dtype}, stack says {settings['dtype']}")
+        attn = model.config._attn_implementation.removeprefix("cmb_")
+        if attn != settings["attn"]:
+            raise ValueError(f"model attention is {attn!r}, stack says {settings['attn']!r}")
+        self.model = model
+        self.settings = settings
+        self.inventory = inventory
+        self.device = next(model.parameters()).device
+
+    def run(self, workload: Workload, prompts: Sequence[PromptInput], capture: Capture, run_dir: Path) -> Outputs:
+        run_dir = Path(run_dir)
+        if run_dir.exists() and any(run_dir.iterdir()):
+            raise FileExistsError(f"run directory is not empty, refusing to overwrite: {run_dir}")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if capture.steps != () and workload.mode is not Mode.SCORE:
+            raise ValueError("step captures run in score mode only (ADR 0010)")
+        if capture.steps != () and self.inventory is None:
+            raise ValueError("step captures need the implementation's operator inventory")
+        if len({p.id for p in prompts}) != len(prompts):
+            raise ValueError("prompt ids must be unique")
+        k = workload.top_k_saved
+        top: dict[str, torch.Tensor] = {}
+        probe: dict[str, torch.Tensor] = {}
+        tokens: dict[str, list[int]] = {}
+        (run_dir / "captures").mkdir(exist_ok=True)
+        for n, p in enumerate(prompts):
+            is_probe = n < capture.probe_prompts
+            if workload.mode is Mode.SCORE:
+                logits = self._score(p, is_probe and capture.steps != (), capture, run_dir)
+            else:
+                logits, tokens[p.id] = self._generate(p, workload.max_new_tokens)
+            vals, idx = torch.topk(logits, k, dim=-1)
+            top[f"{safe_key(p.id)}/indices"] = idx.cpu()
+            top[f"{safe_key(p.id)}/values"] = vals.cpu()
+            if is_probe and capture.full_logits:
+                probe[safe_key(p.id)] = logits.cpu()
+        save_file(top, str(run_dir / "top_k.safetensors"))
+        probe_path = None
+        if probe:
+            probe_path = run_dir / "probe_logits.safetensors"
+            save_file(probe, str(probe_path))
+        tok_path = None
+        if workload.mode is Mode.GENERATE:
+            tok_path = run_dir / "tokens.json"
+            tok_path.write_text(json.dumps(tokens))
+        has_captures = any((run_dir / "captures").iterdir())
+        return Outputs(
+            run_dir=run_dir, tokens=tok_path, top_k=run_dir / "top_k.safetensors", task_scores=None,
+            probe_logits=probe_path, captures=(run_dir / "captures") if has_captures else None,
+        )
+
+    @torch.no_grad()
+    def _score(self, p: PromptInput, do_capture: bool, capture: Capture, run_dir: Path) -> torch.Tensor:
+        if not p.continuation:
+            raise ValueError(f"{p.id}: score mode needs continuation tokens")
+        ids = torch.tensor([list(p.input_ids) + list(p.continuation)], device=self.device)
+        start = len(p.input_ids) - 1
+        if do_capture:
+            from .hf import capture_steps
+
+            wanted = None if capture.steps is None else set(capture.steps)
+            with capture_steps(self.model, self.inventory, wanted) as got:
+                logits = self.model(input_ids=ids, use_cache=False).logits[0]
+            save_file({k: v.contiguous().cpu() for k, v in got.items()},
+                      str(run_dir / "captures" / f"{safe_key(p.id)}.safetensors"))
+        else:
+            logits = self.model(input_ids=ids, use_cache=False).logits[0]
+        return logits[start: start + len(p.continuation)]
+
+    @torch.no_grad()
+    def _generate(self, p: PromptInput, max_new_tokens: int) -> tuple[torch.Tensor, list[int]]:
+        eos = self.model.generation_config.eos_token_id
+        eos = set(eos if isinstance(eos, list) else [eos]) - {None}
+        if not eos:
+            raise ValueError("model has no eos_token_id in its generation config")
+        use_cache = self.settings["kv_cache"] == "true"
+        seq = torch.tensor([list(p.input_ids)], device=self.device)
+        step_logits: list[torch.Tensor] = []
+        out: list[int] = []
+        past = None
+        for _ in range(max_new_tokens):
+            if use_cache:
+                inp = seq if past is None else seq[:, -1:]
+                res = self.model(input_ids=inp, past_key_values=past, use_cache=True)
+                past = res.past_key_values
+            else:
+                res = self.model(input_ids=seq, use_cache=False)
+            z = res.logits[0, -1]
+            step_logits.append(z)
+            nxt = int(z.argmax())
+            out.append(nxt)
+            seq = torch.cat([seq, torch.tensor([[nxt]], device=self.device)], dim=1)
+            if nxt in eos:
+                break
+        return torch.stack(step_logits), out
+
+
+def load_model(path: Path, settings: dict[str, str], device: str) -> torch.nn.Module:
+    from transformers import AutoModelForCausalLM
+
+    check_settings(settings)
+    model = AutoModelForCausalLM.from_pretrained(
+        path, dtype=DTYPES[settings["dtype"]], attn_implementation=settings["attn"]
+    )
+    return model.to(device).eval()

@@ -5,13 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, Sequence
 
 from .levels import Track
 
 if TYPE_CHECKING:
-    from .model import ModelSpec
-    from .stack import Stack
+    from .executor import PromptInput
 
 
 class Mode(str, Enum):
@@ -73,12 +72,13 @@ class Outputs:
 
 
 class Executor(Protocol):
-    """Runs a workload for a model on one stack, writing Outputs.
+    """Runs a workload on one stack, writing Outputs (executor.HFExecutor for HF).
 
     The stack is the full description of the execution: swaps are already
-    applied to it (swap.apply), and the executor realizes each component,
-    e.g. by registering a kernel as an operator override (tier 2, ADR 0005).
-    An executor that cannot realize a component must raise, not skip it.
+    applied to it (swap.apply), and the executor realizes each component and
+    setting, e.g. by registering a kernel as an operator override (tier 2,
+    ADR 0005). An executor that cannot realize a component or lacks a
+    required setting must raise, not skip it.
     """
 
-    def run(self, model: "ModelSpec", stack: "Stack", workload: Workload, capture: Capture, run_dir: Path) -> Outputs: ...
+    def run(self, workload: Workload, prompts: Sequence["PromptInput"], capture: Capture, run_dir: Path) -> Outputs: ...
