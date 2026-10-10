@@ -229,19 +229,15 @@ def capture_steps(
     handles: list[Any] = []
     qk: dict[str, str] = {}
     att_out: dict[str, str] = {}
-    wanted = [e for e in inventory.compute_entries() if steps is None or set(e.covers) & steps]
-    for e in wanted:
-        rule = e.capture
-        if not rule:
-            raise ValueError(f"{inventory.implementation}: no capture rule for {e.impl_op}")
-        if len(e.covers) != 1:
-            raise ValueError(f"{e.impl_op}: HF entries cover one step each, got {e.covers}")
-        step, mod_name, hook = e.covers[0], rule["module"], rule["hook"]
+    for step, rule, e in step_capture_rules(inventory):
+        if steps is not None and step not in steps:
+            continue
+        mod_name, hook = rule["module"], rule["hook"]
         if mod_name not in modules:
             raise ValueError(f"{e.impl_op}: module {mod_name!r} not in model")
         mod = modules[mod_name]
         if hook == "output":
-            handles.append(mod.register_forward_hook(_store_output(captured, step)))
+            handles.append(mod.register_forward_hook(_store_output(captured, step, rule.get("index"))))
         elif hook == "input":
             handles.append(mod.register_forward_pre_hook(_store_input(captured, step)))
         elif hook == "attention_qk":
@@ -250,6 +246,10 @@ def capture_steps(
             att_out[mod_name] = step
         else:
             raise ValueError(f"{e.impl_op}: unknown capture hook {hook!r}")
+    if steps is not None:
+        known = {st for st, _, _ in step_capture_rules(inventory)}
+        if steps - known:
+            raise ValueError(f"no capture rule for steps {sorted(steps - known)[:8]}")
     names = {mod: name for name, mod in modules.items()}
 
     def on_attention(module, query, key, out, call):
@@ -281,11 +281,29 @@ def _as_tensor(out: Any, step: str) -> torch.Tensor:
     raise TypeError(f"{step}: cannot capture module output of type {type(out).__name__}")
 
 
-def _store_output(captured: dict[str, torch.Tensor], step: str) -> Callable:
+def _store_output(captured: dict[str, torch.Tensor], step: str, index: int | None = None) -> Callable:
     def hook(mod, args, out):
-        captured[step] = _as_tensor(out, step).detach().clone()
+        t = out[index] if index is not None else out
+        captured[step] = _as_tensor(t, step).detach().clone()
 
     return hook
+
+
+def step_capture_rules(inventory: OperatorInventory) -> list[tuple[str, dict[str, Any], InventoryEntry]]:
+    """(step, capture rule, entry) for every exposed step of every compute entry. A
+    one-step entry has one rule; a multi-step entry maps each exposed step to its rule."""
+    out = []
+    for e in inventory.compute_entries():
+        if not e.capture:
+            raise ValueError(f"{inventory.implementation}: no capture rule for {e.impl_op}")
+        if len(e.covers) == 1 and "hook" in e.capture:
+            out.append((e.covers[0], dict(e.capture), e))
+            continue
+        for step, rule in e.capture.items():
+            if step not in e.covers:
+                raise ValueError(f"{e.impl_op}: capture rule for {step!r}, which it does not cover")
+            out.append((step, dict(rule), e))
+    return out
 
 
 def _store_input(captured: dict[str, torch.Tensor], step: str) -> Callable:
@@ -314,7 +332,7 @@ def replay_local(
 
     modules = dict(model.named_modules())
     calls = captured_calls.get(id(captured), {})
-    entries = {e.covers[0]: e for e in inventory.compute_entries() if len(e.covers) == 1}
+    rules = {st: rule for st, rule, _ in step_capture_rules(inventory)}
     device = next(model.parameters()).device
     out: dict[str, torch.Tensor] = {}
 
@@ -326,9 +344,9 @@ def replay_local(
     with torch.no_grad():
         for s in steps:
             step = sites.step(s)
-            if s not in entries:
-                raise ValueError(f"no single-step inventory entry for {s!r}")
-            rule = entries[s].capture
+            if s not in rules:
+                raise ValueError(f"no capture rule for {s!r}")
+            rule = rules[s]
             mod = modules[rule["module"]]
             if set(step.inputs) & EXTERNAL_INPUTS:
                 out[s] = captured[s]
@@ -357,8 +375,23 @@ def replay_local(
                 vh = v.view(*v.shape[:2], -1, mod.head_dim).transpose(1, 2)
                 o, _ = call.fn(mod, qk[:, :n_heads], qk[:, n_heads:], vh, call.attention_mask, **call.kwargs)
                 out[s] = o.reshape(*o.shape[:2], -1)
+            elif step.op is OperatorKind.TOP_K:
+                # mirrors the router's selection (e.g. OlmoeTopKRouter.forward) on the reference logits
+                (logits_id,) = step.inputs
+                logits = ref(logits_id)
+                probs = torch.nn.functional.softmax(logits, dtype=torch.float, dim=-1)
+                values, indices = torch.topk(probs, mod.top_k, dim=-1)
+                if getattr(mod, "norm_topk_prob", False):
+                    values = values / values.sum(dim=-1, keepdim=True)
+                out[s] = {1: values.to(logits.dtype), 2: indices}[rule["index"]]
+            elif step.op is OperatorKind.GROUPED_GEMM:
+                x_id, experts_id, weights_id = step.inputs
+                x = ref(x_id)
+                y = mod.experts.forward(x.reshape(-1, x.shape[-1]), ref(experts_id), ref(weights_id))
+                out[s] = y.reshape(x.shape)
             elif len(step.inputs) == 1:
-                out[s] = _as_tensor(mod.forward(ref(step.inputs[0])), s)
+                res = mod.forward(ref(step.inputs[0]))
+                out[s] = _as_tensor(res[rule["index"]] if "index" in rule else res, s)
             else:
                 raise ValueError(f"{s}: no replay rule for a {step.op.value} step with inputs {step.inputs}")
     return out

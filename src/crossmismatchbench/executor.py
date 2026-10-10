@@ -5,6 +5,7 @@ Settings it requires on the stack (never defaulted, since each changes results):
     attn         an HF attention implementation, e.g. "eager" (ICLR runs) or "sdpa"
     batch_size   "1" (the only supported value for now)
     kv_cache     "true" | "false", used by generate mode
+    experts      MoE models only: an HF experts implementation ("eager", "batched_mm", "grouped_mm")
 
 Score mode is teacher-forced: each prompt is its input tokens followed by
 fixed continuation tokens, and the logits that predict the continuation are
@@ -106,6 +107,12 @@ class HFExecutor:
         attn = model.config._attn_implementation.removeprefix("cmb_")
         if attn != settings["attn"]:
             raise ValueError(f"model attention is {attn!r}, stack says {settings['attn']!r}")
+        if is_moe(model.config):
+            if "experts" not in settings:
+                raise ValueError("MoE model: stack settings must name the experts implementation ('experts')")
+            if model.config._experts_implementation != settings["experts"]:
+                raise ValueError(f"model experts implementation is {model.config._experts_implementation!r}, "
+                                 f"stack says {settings['experts']!r}")
         self.model = model
         self.settings = settings
         self.inventory = inventory
@@ -200,11 +207,17 @@ class HFExecutor:
         return torch.stack(step_logits), out
 
 
+def is_moe(config) -> bool:
+    return any(getattr(config, k, None) for k in ("num_experts", "num_local_experts"))
+
+
 def load_model(path: Path, settings: dict[str, str], device: str) -> torch.nn.Module:
-    from transformers import AutoModelForCausalLM
+    from transformers import AutoConfig, AutoModelForCausalLM
 
     check_settings(settings)
-    model = AutoModelForCausalLM.from_pretrained(
-        path, dtype=DTYPES[settings["dtype"]], attn_implementation=settings["attn"]
-    )
-    return model.to(device).eval()
+    kwargs = {"dtype": DTYPES[settings["dtype"]], "attn_implementation": settings["attn"]}
+    if is_moe(AutoConfig.from_pretrained(path)):
+        if "experts" not in settings:
+            raise ValueError("MoE model: stack settings must name the experts implementation ('experts')")
+        kwargs["experts_implementation"] = settings["experts"]
+    return AutoModelForCausalLM.from_pretrained(path, **kwargs).to(device).eval()

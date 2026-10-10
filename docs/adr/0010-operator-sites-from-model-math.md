@@ -7,7 +7,9 @@ Tenstorrent runs its own rewrite of each model, which fuses differently from HF 
 - **Site list**, one per model. It contains the model's math steps at operator level (attention is one step), with names and inputs, written once from the pinned HF code.
 - **Operator inventory**, one per model implementation on one stack. It lists every operation that code really runs and which site-list steps each one covers, whether its output can be captured, the kernel, the shape and the format.
 
-For a given pair, the **compared sites** are computed from the two inventories, never chosen by hand. They are the steps, or groups of consecutive steps, at whose end both sides have a capturable output. NVIDIA↔AMD therefore compares q, k and v separately, while NVIDIA↔Tenstorrent compares them together.
+For a given pair, the **compared sites** are computed from the two inventories, never chosen by hand. They are the steps, or groups of consecutive steps, at whose end both sides have a capturable output. A fused operation groups steps only when it hides an intermediate result. A fused QKV still returns q, k and v, so they are compared separately on every pair. A fused rotary and attention hides the rotary output, so the pair compares the two as one region.
+
+*Amended 2026-10-11:* an earlier version grouped every step a fused operation covers. That grouping would also have hidden values that a fused operation does return, such as a router's logits next to its expert choices.
 
 All comparisons happen in the reference (HF) tensor layout, through transforms that only reshape, unpad or permute.
 

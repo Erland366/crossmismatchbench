@@ -31,7 +31,14 @@ class InventoryEntry:
     `match` and `capture` are implementation-specific: the rule the
     completeness check uses to recognise this operation in a trace (module
     scope and ATen ops for HF, TT-NN op names for Tenstorrent), and how the
-    executor captures its output.
+    executor captures its output. For an entry covering several steps,
+    `capture` maps each exposed step to its rule.
+
+    `exposes` lists the covered steps whose outputs the operation returns. By
+    default these are the covered steps not consumed inside the operation (a
+    fused QKV returns q, k and v; a fused rotary+attention returns only the
+    attention output). An operation that also returns an intermediate, such as
+    a router returning its logits next to its choices, lists it explicitly.
     """
 
     impl_op: str
@@ -43,6 +50,7 @@ class InventoryEntry:
     format: str = ""
     match: Any = field(default_factory=dict)
     capture: Mapping[str, Any] = field(default_factory=dict)
+    exposes: tuple[str, ...] | None = None  # covered steps whose outputs it returns; None = not consumed inside
 
 
 @dataclass(frozen=True)
@@ -67,6 +75,8 @@ class OperatorInventory:
             unknown = [c for c in e.covers if c not in ids]
             if unknown:
                 problems.append(f"{e.impl_op}: covers unknown steps {unknown}")
+            if e.exposes is not None and not set(e.exposes) <= set(e.covers):
+                problems.append(f"{e.impl_op}: exposes steps it does not cover")
             if e.kind is EntryKind.INTRODUCED:
                 if len(e.covers) != 1:
                     problems.append(f"{e.impl_op}: an introduced op attaches to exactly one step")
@@ -92,13 +102,17 @@ class OperatorInventory:
         for e in self.compute_entries():
             if not e.capturable:
                 continue
+            if e.exposes is not None:
+                out.update(e.exposes)
+                continue
             inside = set(e.covers)
             out.update(c for c in e.covers if not inside.issuperset(consumers[c]) or not consumers[c])
         return frozenset(out)
 
 
 def _entry(d: dict[str, Any]) -> InventoryEntry:
-    unknown = set(d) - {"impl_op", "covers", "capturable", "kind", "kernel", "shapes", "format", "match", "capture"}
+    unknown = set(d) - {"impl_op", "covers", "capturable", "kind", "kernel", "shapes", "format", "match", "capture",
+                        "exposes"}
     if unknown:
         raise ValueError(f"inventory entry {d.get('impl_op')!r} has unknown fields {sorted(unknown)}")
     return InventoryEntry(
@@ -111,6 +125,7 @@ def _entry(d: dict[str, Any]) -> InventoryEntry:
         format=d.get("format", ""),
         match=d.get("match", {}),
         capture=d.get("capture", {}),
+        exposes=tuple(d["exposes"]) if "exposes" in d else None,
     )
 
 
@@ -149,10 +164,13 @@ class ComparedSite:
 def compared_sites(sites: SiteList, reference: OperatorInventory, target: OperatorInventory) -> tuple[ComparedSite, ...]:
     """Derive where a pair can be compared (ADR 0010).
 
-    Steps fused into one operation on either side are grouped. A group whose
-    outputs are not capturable on both sides is merged with the groups that
-    consume those outputs, until every group ends where both sides expose a
-    tensor. The model's last step must be exposed on both sides.
+    Every step starts as its own group. A group whose outputs are not exposed
+    (capturable) on both sides is merged with the groups that consume those
+    outputs, until every group ends where both sides expose a tensor. Fusion
+    therefore only groups steps when the fused operation hides an
+    intermediate: a fused QKV still exposes q, k and v, while a fused
+    rotary+attention hides the rotary output. The model's last step must be
+    exposed on both sides.
     """
     reference.validate_against(sites)
     target.validate_against(sites)
@@ -174,11 +192,6 @@ def compared_sites(sites: SiteList, reference: OperatorInventory, target: Operat
             return False
         parent[max(ra, rb, key=order.__getitem__)] = min(ra, rb, key=order.__getitem__)
         return True
-
-    for inv in (reference, target):
-        for e in inv.compute_entries():
-            for c in e.covers[1:]:
-                union(e.covers[0], c)
 
     changed = True
     while changed:

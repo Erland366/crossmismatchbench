@@ -93,12 +93,12 @@ def test_compared_sites_hf_vs_hf_is_every_step(tmp_path):
 def test_compared_sites_hf_vs_tenstorrent_like(tmp_path):
     sites = small_site_list(tmp_path)
     cs = {c.id: c for c in compared_sites(sites, load_inventory(HF_INV, 2), tenstorrent_like(sites, 2))}
-    qkv = cs["L0.attn.q..L0.attn.v"]
-    assert qkv.outputs == ("L0.attn.q", "L0.attn.k", "L0.attn.v")
+    # a fused QKV still returns q, k and v, so each is compared on its own
+    assert {"L0.attn.q", "L0.attn.k", "L0.attn.v"} <= set(cs)
     rope_sdpa = cs["L0.attn.rope..L0.attn.sdpa"]
     assert rope_sdpa.outputs == ("L0.attn.sdpa",)
     assert rope_sdpa.introduced == ("tt-like:L0.kv_cache_bfp8",)
-    assert cs["L0.mlp.gate..L0.mlp.up"].outputs == ("L0.mlp.gate", "L0.mlp.up")
+    assert {"L0.mlp.gate", "L0.mlp.up"} <= set(cs)
     # silu_mul is not capturable on the target, so it merges into the down projection
     down = cs["L0.mlp.act..L0.mlp.down"]
     assert down.steps == ("L0.mlp.act", "L0.mlp.down")

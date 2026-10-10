@@ -1,0 +1,118 @@
+# Site list for the OLMoE-1B-7B architecture (ADR 0010, Q50-Q53).
+# Written from transformers 5.13.0 models/olmoe/modeling_olmoe.py.
+# Attention and the expert computation are one step each (Q51); router logits,
+# top-k weights and chosen experts are separate steps so router agreement can
+# compare them. clip_qkv is null in this config, so there is no clamp step.
+model: olmoe-1b-7b
+revision: config of allenai/OLMoE-1B-7B-0924@6d84c48581ece794365f2b8e9cfb043c68ade9c5
+reference_impl: transformers==5.13.0 OlmoeForCausalLM
+n_layers: 16
+dims: {d_model: 2048, n_heads: 16, n_kv_heads: 16, d_head: 128, d_ff: 1024, n_experts: 64, top_k: 8, vocab: 50304}
+
+steps:
+  - id: embed
+    op: embedding
+    math: "h = E[tokens]"
+    inputs: [tokens]
+    shape: [B, T, d_model]
+  - id: rope_table
+    op: rotary
+    math: "cos, sin = cos/sin(positions * inv_freq), theta 10000"
+    inputs: [positions]
+    shape: [2, B, T, d_head]
+
+first_layer_input: embed
+
+layer_steps:
+  - id: "L{i}.attn_norm"
+    op: norm
+    math: "a = RMSNorm(h; w_in, eps=1e-5)"
+    inputs: ["{layer_input}"]
+    shape: [B, T, d_model]
+  - id: "L{i}.attn.q"
+    op: gemm
+    math: "q = a Wq^T"
+    inputs: ["L{i}.attn_norm"]
+    shape: [B, T, n_heads*d_head]
+  - id: "L{i}.attn.k"
+    op: gemm
+    math: "k = a Wk^T"
+    inputs: ["L{i}.attn_norm"]
+    shape: [B, T, n_kv_heads*d_head]
+  - id: "L{i}.attn.v"
+    op: gemm
+    math: "v = a Wv^T"
+    inputs: ["L{i}.attn_norm"]
+    shape: [B, T, n_kv_heads*d_head]
+  - id: "L{i}.attn.q_norm"
+    op: norm
+    math: "q~ = RMSNorm(q; w_q) over all heads together"
+    inputs: ["L{i}.attn.q"]
+    shape: [B, T, n_heads*d_head]
+  - id: "L{i}.attn.k_norm"
+    op: norm
+    math: "k~ = RMSNorm(k; w_k) over all heads together"
+    inputs: ["L{i}.attn.k"]
+    shape: [B, T, n_kv_heads*d_head]
+  - id: "L{i}.attn.rope"
+    op: rotary
+    math: "q' = q~*cos + rotate_half(q~)*sin; k' likewise"
+    inputs: ["L{i}.attn.q_norm", "L{i}.attn.k_norm", rope_table]
+    shape: [B, n_heads+n_kv_heads, T, d_head]
+  - id: "L{i}.attn.sdpa"
+    op: attention
+    math: "o = softmax(q' k'^T / sqrt(d_head) + causal_mask) v"
+    inputs: ["L{i}.attn.rope", "L{i}.attn.v"]
+    shape: [B, T, n_heads*d_head]
+  - id: "L{i}.attn.o"
+    op: gemm
+    math: "y = o Wo^T"
+    inputs: ["L{i}.attn.sdpa"]
+    shape: [B, T, d_model]
+  - id: "L{i}.attn_residual"
+    op: residual
+    math: "h' = h + y"
+    inputs: ["{layer_input}", "L{i}.attn.o"]
+    shape: [B, T, d_model]
+  - id: "L{i}.mlp_norm"
+    op: norm
+    math: "m = RMSNorm(h'; w_post, eps=1e-5)"
+    inputs: ["L{i}.attn_residual"]
+    shape: [B, T, d_model]
+  - id: "L{i}.moe.router_logits"
+    op: router
+    math: "r = m Wr^T"
+    inputs: ["L{i}.mlp_norm"]
+    shape: [B*T, n_experts]
+  - id: "L{i}.moe.route_weights"
+    op: top_k
+    math: "w = top-8 values of softmax(r) in fp32, cast to bf16 (norm_topk_prob false)"
+    inputs: ["L{i}.moe.router_logits"]
+    shape: [B*T, top_k]
+  - id: "L{i}.moe.route_experts"
+    op: top_k
+    math: "e = indices of the top-8 of softmax(r)"
+    inputs: ["L{i}.moe.router_logits"]
+    shape: [B*T, top_k]
+  - id: "L{i}.moe.experts"
+    op: grouped_gemm
+    math: "x = sum_j w_j * Down_ej(silu(Gate_ej m) * Up_ej m)"
+    inputs: ["L{i}.mlp_norm", "L{i}.moe.route_experts", "L{i}.moe.route_weights"]
+    shape: [B, T, d_model]
+  - id: "L{i}.mlp_residual"
+    op: residual
+    math: "h'' = h' + x"
+    inputs: ["L{i}.attn_residual", "L{i}.moe.experts"]
+    shape: [B, T, d_model]
+
+final_steps:
+  - id: final_norm
+    op: norm
+    math: "f = RMSNorm(h_last; w_final, eps=1e-5)"
+    inputs: ["{last_layer}"]
+    shape: [B, T, d_model]
+  - id: lm_head
+    op: lm_head
+    math: "z = f W_lm^T (untied)"
+    inputs: [final_norm]
+    shape: [B, T, vocab]

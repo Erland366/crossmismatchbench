@@ -97,3 +97,42 @@ def test_replay_localizes_a_perturbed_weight(tmp_path):
     assert local_diff == {"L1.attn.k"}
     assert {"L1.attn.k", "L1.attn.rope", "lm_head"} <= acc_diff
     assert "L1.attn.q" not in acc_diff and "L0.mlp_residual" not in acc_diff
+
+
+def tiny_olmoe(experts: str = "eager"):
+    from transformers import OlmoeConfig, OlmoeForCausalLM
+
+    cfg = OlmoeConfig(hidden_size=64, intermediate_size=32, num_hidden_layers=2, num_attention_heads=4,
+                      num_key_value_heads=4, vocab_size=97, num_experts=8, num_experts_per_tok=2,
+                      max_position_embeddings=128, attn_implementation="eager", experts_implementation=experts,
+                      eos_token_id=96, pad_token_id=1)
+    torch.manual_seed(0)
+    return OlmoeForCausalLM(cfg).to(torch.bfloat16).eval()
+
+
+OLMOE_INV = ROOT / "inventories" / "olmoe-1b-7b" / "hf-mi210.yaml"
+OLMOE_SITES = ROOT / "sites" / "olmoe-1b-7b.yaml"
+
+
+@pytest.mark.parametrize("experts", ["eager", "batched_mm", "grouped_mm"])
+def test_olmoe_inventory_complete_and_replay_exact(tmp_path, experts):
+    import yaml
+
+    from crossmismatchbench.hf import replay_local
+    from crossmismatchbench.sites import load_site_list
+
+    raw = yaml.safe_load(OLMOE_SITES.read_text())
+    raw["n_layers"] = 2
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump(raw))
+    sites, inv = load_site_list(tmp_path / "s.yaml"), load_inventory(OLMOE_INV, 2)
+    model, ids = tiny_olmoe(experts), torch.randint(0, 97, (1, 7))
+    rep = HFInventoryChecker(model, ids).check(inv)
+    assert rep.complete, (rep.unmapped, rep.unused_entries)
+    with torch.no_grad(), capture_steps(model, inv) as ref_caps:
+        logits = model(input_ids=ids, use_cache=False).logits
+    ref_caps = dict(ref_caps)
+    assert torch.equal(ref_caps["lm_head"], logits)
+    assert ref_caps["L1.moe.route_experts"].shape == (7, 2)
+    _, local = _replay_case(model, ref_caps, ids, sites, inv)
+    for s in sites.ids():
+        assert torch.equal(local[s], ref_caps[s]), s

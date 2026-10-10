@@ -29,14 +29,16 @@ def main() -> int:
     ap.add_argument("--inventory", required=True, type=Path)
     ap.add_argument("--device", required=True)
     ap.add_argument("--attn", default="sdpa")
+    ap.add_argument("--experts", help="MoE only: HF experts implementation")
     ap.add_argument("--tokens", type=int, default=16)
     args = ap.parse_args()
 
     sites = load_site_list(args.sites)
     inv = load_inventory(args.inventory, sites.n_layers)
     inv.validate_against(sites)
+    extra = {"experts_implementation": args.experts} if args.experts else {}
     model = AutoModelForCausalLM.from_pretrained(
-        args.model_path, dtype=torch.bfloat16, attn_implementation=args.attn
+        args.model_path, dtype=torch.bfloat16, attn_implementation=args.attn, **extra
     ).to(args.device).eval()
     if model.config.num_hidden_layers != sites.n_layers:
         raise SystemExit(f"model has {model.config.num_hidden_layers} layers, site list {sites.n_layers}")

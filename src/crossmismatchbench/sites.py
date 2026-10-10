@@ -30,6 +30,7 @@ class OperatorKind(str, Enum):
     ACTIVATION = "activation"
     RESIDUAL = "residual"
     ROUTER = "router"
+    TOP_K = "top_k"
     EMBEDDING = "embedding"
     LM_HEAD = "lm_head"
     SAMPLING = "sampling"
@@ -111,7 +112,7 @@ def _substitute(obj: Any, subst: dict[str, str]) -> Any:
     if isinstance(obj, list):
         return [_substitute(x, subst) for x in obj]
     if isinstance(obj, dict):
-        return {k: _substitute(v, subst) for k, v in obj.items()}
+        return {_substitute(k, subst): _substitute(v, subst) for k, v in obj.items()}
     return obj
 
 
