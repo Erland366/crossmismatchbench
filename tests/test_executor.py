@@ -77,3 +77,35 @@ def test_score_mode_on_gpu(tmp_path):
     out = executor("cuda:0").run(wl, PROMPTS, Capture(probe_prompts=1, steps=("L1.attn.sdpa",)), tmp_path / "gpu")
     caps = load_file(str(out.captures / "a__1.safetensors"))
     assert list(caps) == ["L1.attn.sdpa"]
+
+
+def test_components_are_realized_or_rejected():
+    import transformers
+
+    from crossmismatchbench.executor import realize_components
+    from crossmismatchbench.fp8 import EmulatedFP8Linear
+    from crossmismatchbench.stack import Component
+
+    model = tiny_llama()
+    with pytest.raises(ValueError, match="cannot realize"):
+        realize_components(model, [Component("attention_kernel", "flash", "2")])
+    with pytest.raises(ValueError, match="transformers"):
+        realize_components(model, [Component("model_impl", "hf", "0.0.1")])
+    realize_components(model, [Component("model_impl", "hf", transformers.__version__),
+                               Component("fp8_linear", "emulated", "1")])
+    assert isinstance(model.model.layers[0].self_attn.q_proj, EmulatedFP8Linear)
+
+
+@pytest.mark.skipif(not torch.version.hip or not torch.cuda.is_available(), reason="needs a ROCm GPU")
+def test_gemm_library_selection_on_rocm():
+    from crossmismatchbench.executor import realize_components
+    from crossmismatchbench.stack import Component
+
+    model = tiny_llama()
+    try:
+        realize_components(model, [Component("gemm", "rocBLAS", "x")])
+        assert str(torch.backends.cuda.preferred_blas_library()).endswith("Cublas")
+        with pytest.raises(ValueError, match="cannot be selected"):
+            realize_components(model, [Component("gemm", "cuBLAS", "x")])
+    finally:
+        torch.backends.cuda.preferred_blas_library("cublaslt")

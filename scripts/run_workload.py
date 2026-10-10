@@ -115,8 +115,9 @@ def main() -> int:
     capture = Capture(probe_prompts=args.probe_prompts, steps=steps)
 
     started = datetime.now(timezone.utc).isoformat()
-    outputs = HFExecutor(model, settings, inventory).run(workload, prompts, capture, args.run_dir)
+    outputs = HFExecutor(model, settings, inventory, stack.components).run(workload, prompts, capture, args.run_dir)
     env = environment()
+    env["blas_backend"] = str(torch.backends.cuda.preferred_blas_library())
     env.update({"prompts_sha256": prompt_hash, "finished_at": datetime.now(timezone.utc).isoformat(),
                 "sites": str(args.sites or ""), "inventory": str(args.inventory or ""),
                 "continuations_from": str(args.continuations_from or "")})

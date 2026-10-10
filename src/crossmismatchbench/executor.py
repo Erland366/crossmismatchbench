@@ -7,6 +7,15 @@ Settings it requires on the stack (never defaulted, since each changes results):
     kv_cache     "true" | "false", used by generate mode
     experts      MoE models only: an HF experts implementation ("eager", "batched_mm", "grouped_mm")
 
+Components it realizes (any other role raises, so a recorded component is never
+just a label):
+    model_impl   name "hf", version = the installed transformers version
+    gemm         cuBLASLt | cuBLAS on CUDA builds, hipBLASLt | rocBLAS on ROCm builds,
+                 selected with torch.backends.cuda.preferred_blas_library; the library
+                 version is recorded as given and not verified
+    fp8_linear   "emulated" | "native": every Linear except lm_head becomes an FP8
+                 W8A8 linear (fp8.py, ADR 0009), quantized from the loaded weights
+
 Score mode is teacher-forced: each prompt is its input tokens followed by
 fixed continuation tokens, and the logits that predict the continuation are
 recorded, one forward per prompt, without a KV cache. Generate mode is greedy
@@ -33,7 +42,12 @@ from typing import Sequence
 import torch
 from safetensors.torch import save_file
 
+from typing import TYPE_CHECKING
+
 from .inventory import OperatorInventory
+
+if TYPE_CHECKING:
+    from .stack import Component
 from .workload import Capture, Mode, Outputs, Workload
 
 DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
@@ -97,10 +111,43 @@ def check_settings(settings: dict[str, str]) -> None:
         raise ValueError(f"kv_cache must be 'true' or 'false', got {settings['kv_cache']!r}")
 
 
+BLAS = {
+    ("cuda", "cuBLASLt"): "cublaslt", ("cuda", "cuBLAS"): "cublas",
+    ("hip", "hipBLASLt"): "cublaslt", ("hip", "rocBLAS"): "cublas",
+}
+
+
+def realize_components(model: torch.nn.Module, components: Sequence["Component"]) -> None:
+    """Apply every stack component to this process and model, or raise."""
+    platform_name = "hip" if torch.version.hip else "cuda"
+    for c in components:
+        if c.role == "model_impl":
+            import transformers
+
+            if c.name != "hf" or c.version != transformers.__version__:
+                raise ValueError(f"model_impl {c.name}:{c.version} but transformers {transformers.__version__} "
+                                 "is installed")
+        elif c.role == "gemm":
+            backend = BLAS.get((platform_name, c.name))
+            if backend is None:
+                raise ValueError(f"gemm library {c.name!r} cannot be selected on a {platform_name} build "
+                                 f"(choices: {[n for p, n in BLAS if p == platform_name]})")
+            torch.backends.cuda.preferred_blas_library(backend)
+        elif c.role == "fp8_linear":
+            from .fp8 import swap_linears
+
+            if c.name not in ("emulated", "native"):
+                raise ValueError(f"fp8_linear must be 'emulated' or 'native', got {c.name!r}")
+            swap_linears(model, c.name)
+        else:
+            raise ValueError(f"the HF executor cannot realize a {c.role!r} component ({c.name})")
+
+
 class HFExecutor:
     """Executes on an already-loaded HF causal LM (load it with `load_model`)."""
 
-    def __init__(self, model: torch.nn.Module, settings: dict[str, str], inventory: OperatorInventory | None = None):
+    def __init__(self, model: torch.nn.Module, settings: dict[str, str], inventory: OperatorInventory | None = None,
+                 components: Sequence["Component"] = ()):
         check_settings(settings)
         if model.dtype != DTYPES[settings["dtype"]]:
             raise ValueError(f"model is {model.dtype}, stack says {settings['dtype']}")
@@ -113,9 +160,11 @@ class HFExecutor:
             if model.config._experts_implementation != settings["experts"]:
                 raise ValueError(f"model experts implementation is {model.config._experts_implementation!r}, "
                                  f"stack says {settings['experts']!r}")
+        realize_components(model, components)
         self.model = model
         self.settings = settings
         self.inventory = inventory
+        self.components = tuple(components)
         self.device = next(model.parameters()).device
 
     def run(self, workload: Workload, prompts: Sequence[PromptInput], capture: Capture, run_dir: Path) -> Outputs:
