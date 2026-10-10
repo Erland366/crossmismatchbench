@@ -19,7 +19,7 @@ steps:
     op: rotary
     math: "cos, sin = cos/sin(positions * inv_freq_llama3), scaled by attention_scaling"
     inputs: [positions]
-    shape: [B, T, d_head]
+    shape: [2, B, T, d_head]
 
 first_layer_input: embed
 

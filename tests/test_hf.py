@@ -136,3 +136,28 @@ def test_olmoe_inventory_complete_and_replay_exact(tmp_path, experts):
     _, local = _replay_case(model, ref_caps, ids, sites, inv)
     for s in sites.ids():
         assert torch.equal(local[s], ref_caps[s]), s
+
+
+def test_qwen2_inventory_complete_and_replay_exact(tmp_path):
+    import yaml
+    from transformers import Qwen2Config, Qwen2ForCausalLM
+
+    from crossmismatchbench.sites import load_site_list
+
+    raw = yaml.safe_load((ROOT / "sites" / "qwen2.5-7b.yaml").read_text())
+    raw["n_layers"] = 2
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump(raw))
+    sites = load_site_list(tmp_path / "s.yaml")
+    inv = load_inventory(ROOT / "inventories" / "qwen2.5-7b" / "hf-mi210.yaml", 2)
+    cfg = Qwen2Config(hidden_size=56, intermediate_size=96, num_hidden_layers=2, num_attention_heads=4,
+                      num_key_value_heads=2, vocab_size=97, max_position_embeddings=128, rope_theta=1e6,
+                      attn_implementation="sdpa", use_sliding_window=False)
+    torch.manual_seed(0)
+    model, ids = Qwen2ForCausalLM(cfg).to(torch.bfloat16).eval(), torch.randint(0, 97, (1, 7))
+    rep = HFInventoryChecker(model, ids).check(inv)
+    assert rep.complete, (rep.unmapped, rep.unused_entries)
+    with torch.no_grad(), capture_steps(model, inv) as ref_caps:
+        model(input_ids=ids, use_cache=False)
+    _, local = _replay_case(model, dict(ref_caps), ids, sites, inv)
+    for s in sites.ids():
+        assert torch.equal(local[s], ref_caps[s]), s
