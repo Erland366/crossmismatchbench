@@ -18,6 +18,7 @@ GPU is a `Protocol` with no implementation yet.
 | Measure | `metrics.py` | the ICLR definitions: `logit_case_stats`, `topk_case_stats`, `router_case_stats`, `rollout_stats`, `task_stats`, `site_value_stats`, `fragility`, `summarize` (paired bootstrap), `family_results` |
 | Drill down | `drilldown.py` | `Replayer` protocol, `SiteMismatch` (local vs accumulated) |
 | Swap | `swap.py` | `Swap` (target side: components; both sides: settings), `SwapPath`, `apply` |
+| Reference pack | `pack.py` | `build_pack` (NVIDIA reference runs only), `verify_pack` (re-hashes every file) |
 | Record | `record.py` | `RunRecord`, `ComparisonRecord`, `ReferencePack`, `write_record` (refuses to overwrite) |
 
 Scripts (each prints its usage in its docstring):
