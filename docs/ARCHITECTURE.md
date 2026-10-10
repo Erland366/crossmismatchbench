@@ -18,6 +18,7 @@ GPU is a `Protocol` with no implementation yet.
 | Run the workload | `workload.py`, `executor.py` | `Workload`, `InputSet`, `Capture`, `Executor` protocol, `Outputs`; `HFExecutor` (score and generate modes, step captures), `PromptInput`, `environment()` |
 | Measure | `metrics.py` | the ICLR definitions: `logit_case_stats`, `topk_case_stats`, `router_case_stats`, `rollout_stats`, `task_stats`, `site_value_stats`, `fragility`, `summarize` (paired bootstrap), `family_results` |
 | Drill down | `drilldown.py` | `Replayer` protocol, `SiteMismatch` (local vs accumulated) |
+| Swap path runner (E12) | `swappath.py` | `run_swap_path` (target-side steps, each re-run in score mode on the reference's token ids), `load_swaps`, `reference_prompts` |
 | Swap | `swap.py` | `Swap` (target side: components; both sides: settings), `SwapPath`, `apply` |
 | FP8 (ADR 0009) | `fp8.py` | `quantize_per_token`, `EmulatedFP8Linear` (FP32 GEMM on exact FP8 values, scales after), `NativeFP8Linear` (`torch._scaled_mm`), `swap_linears` |
 | Reference pack | `pack.py` | `build_pack` (NVIDIA reference runs only), `verify_pack` (re-hashes every file) |
@@ -32,6 +33,7 @@ Scripts (each prints its usage in its docstring):
 | `scripts/compare_runs.py` | Compare two runs (matched, self-repeat or calibration) and write a `ComparisonRecord`. Generate runs: token agreement only. Score runs (same token ids, checked): recorded top-K, logit families on probe prompts, router agreement, site drill-down |
 | `scripts/replay_local.py` | Replay a reference run's captured inputs on the target stack rebuilt from the target run's record: local vs accumulated mismatch per site |
 | `scripts/tier1_replay.py` | Tier 1: replay recorded reference inputs into every operator of the target stack, without a forward |
+| `scripts/run_swap_path.py` | Run a target-side swap path against a reference score run and compare every step |
 | `scripts/profile_kernels.py` | List the GPU kernels each inventory entry launches (`inventories/<model>/<impl>-<device>.kernels.json`) |
 | `scripts/l0_mfma_shapes.py` | Run the L0 feature cases through `tl.dot` with 32x32 and 16x16 MFMA shapes; the 32x32 path must reproduce the inline-assembly capture |
 | `scripts/reproduce_l0_capture.py` | Re-run an earlier inline-assembly L0 capture and check every output hash |
