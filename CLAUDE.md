@@ -8,13 +8,17 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 |---|---|
 | `docs/proposal/main.tex` | The proposal, written as a story (current version, mirrors the Overleaf project) |
 | `docs/proposal/proposal_detailed.tex` | Earlier, more detailed version with formulas, experiment table E1-E7 and controls |
+| `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
+| `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
 | `docs/CONTEXT.md` | Glossary. Use these terms; the `_Avoid_` lines list words not to use |
-| `docs/adr/` | Decision records 0001-0008, with the reasoning behind each decision |
-| `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q31 with status, plus a novelty check of prior work |
+| `docs/adr/` | Decision records 0001-0010, with the reasoning behind each decision |
+| `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q49 with status, plus a novelty check of prior work |
 | `docs/prior_work/iclr2027_submission.pdf`, `iclr2027_source/` | Our ICLR paper (submitted version) and its LaTeX source |
 | `docs/prior_work/preprint_final.pdf` | Later preprint version of the same paper (2026-10-04) |
 | `docs/prior_work/driftbench_mlsys2026.pdf` | DriftBench (Vitale, MLSys 2026), the closest benchmark |
 | `docs/rebuttal_reserve.md` | Results and plans kept for the ICLR rebuttal (not for this project) |
+
+Tests: `uv venv .venv && uv pip install -p .venv/bin/python -e '.[dev]'`, then `.venv/bin/python -m pytest`.
 
 ## Decisions so far (details in `docs/adr/`)
 
@@ -26,18 +30,16 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 - Two tracks: inference and training (ADR 0003).
 - Hypothesis: an operator's local mismatch transfers across models; propagation and output effects do not.
 
-## Open questions (story form in the proposal's "Open questions" section)
+- Decided 2026-10-10 (Q32-Q49): manual decomposition first; plain PyTorch executor first; strict vendor rule; FP8 on both sides with emulated pairs (ADR 0009); operator sites from the model's math (ADR 0010); Tenstorrent Blackhole p150b as a second target (A100 primary reference, H200 check); safety inputs added; reference pack released; FP4 out of scope for paper 1.
 
-- Audience: vendors (strict identical stacks, closer to a benchmark) vs industry (different stacks allowed, closer to a tool).
-- Abstraction: a model-agnostic decomposition vs breaking down several models manually.
-- Which inputs: code, math, chat, long context, safety.
-- FP8/FP4 handling, including MI300X FNUZ vs H200 OCP FP8.
-- What to release beyond code (a reference pack for users without NVIDIA hardware).
-- Same-source kernel bridge (same Triton kernel on both vendors).
+## Open questions
+
+- Paper story: one tool and two papers (leaning: paper 1 AMD only, Tenstorrent paper by Ryaas), and the port vs re-implementation framing (Q37, Q39).
+- Benchmark name (Q13).
 
 ## Next step
 
-Turn the proposal into a concrete plan and code abstraction for the top-down pipeline: what a "model", "operator inventory", "workload", "swap" and "metric family" are as interfaces, and how one run is recorded. Settle the abstraction question above before writing experiment code.
+Contract v0 (docs/TODO.md E1-E3): bring the code template in line with ADRs 0009-0010, write the manual Llama-3.1-8B site list, implement the metric families. A Tenstorrent collaborator (Ryaas, Blackhole p150b) builds against this contract.
 
 ## Cluster notes
 

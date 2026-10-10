@@ -31,6 +31,18 @@ The component on the other vendor that claims to implement the same thing as a r
 A component used on one side when no declared port exists or the format differs between vendors (for example FP8 FNUZ on MI300X against OCP FP8 on H200). Such comparisons are still run and reported, with the difference stated alongside the result.
 _Avoid_: excluding them, or calling them matched
 
+**Emulated format**:
+A low-precision format, such as FP8, that is stored and quantized as specified but computed in a wider format, such as BF16, because the hardware has no matrix instruction for it. Scales are applied after the GEMM, so the products stay exact. An emulated side paired with a native side is an approximate counterpart.
+_Avoid_: fake FP8, simulated
+
+**Calibration**:
+A same-vendor comparison run only to explain a cross-vendor result, such as H200 native FP8 against H200 emulated FP8. It is never reported as mismatch of the benchmark.
+_Avoid_: baseline, same-vendor benchmark result
+
+**Model implementation**:
+The code that computes a model from its weights, such as HF Transformers or Tenstorrent's own rewrite. It is a component like any other: the reference uses HF, and a rewrite on the target is an approximate counterpart because it fuses and orders operations differently.
+_Avoid_: model (which means the weights and architecture)
+
 **Stack change**:
 Any difference in execution between reference and target that can be traced to a low-level cause: vendor, GPU generation, vendor library or driver version, kernel backend, batch size or split-K, tensor-parallel degree, or serving framework. Weights and inputs stay fixed.
 _Avoid_: infrastructure change, configuration change
@@ -47,8 +59,10 @@ _Avoid_: ablation, configuration pair
 **Level**:
 One rung of the ladder along which mismatch is measured, from arithmetic up to downstream training. Every level is in scope.
 
-- **L0 Instruction**: accumulation behavior of a single matrix instruction (MMA/MFMA) within a tile.
-- **L1 Kernel**: tiling, split-K, reduction order and atomics inside one kernel.
+- **L0 Instruction**: one matrix-engine primitive (an MMA, an MFMA, a Tensix matrix-unit operation), described by its numeric features: fused group width, retained alignment bits and truncation mode, multiplier width (including Tenstorrent math fidelity), accumulator width, final rounding and subnormal handling. Vendors are compared on these features, not on instruction names.
+- **L1 Kernel**: one kernel's reduction schedule: how K is split, the order in which partial sums are combined, and the format each intermediate is kept in.
+
+L0 and L1 explain local mismatch at L2; claims about mismatch are made at L2 and above.
 - **L2 Operator**: GEMM, attention, normalization, softmax, router top-k.
 - **L3 Layer**: hidden states after each transformer block.
 - **L4 Logits**: the model's next-token logits.
@@ -64,8 +78,26 @@ Mismatch observed at a level when the target runs end to end, so it includes eve
 **Replay**:
 Feeding the reference's recorded inputs into one target operator or layer to measure its local mismatch; run on a probe subset of prompts because it costs extra forward passes.
 
+**Site list**:
+The named math steps of one model at operator level (attention is one step), each with its inputs; written once per model from the reference implementation and shared by every vendor.
+_Avoid_: graph, module list
+
+**Operator site**:
+One step of a site list, the unit every vendor uses to name where a tensor comes from.
+_Avoid_: module, layer name, hook point
+
+**Compared site**:
+For one reference/target pair, a step or a group of consecutive steps at whose end both sides' operator inventories have a capturable output; derived from the two inventories, never chosen by hand. Comparisons happen in the reference implementation's tensor layout, reached only by reshaping, unpadding or permuting.
+_Avoid_: canonical site, child site, region site (earlier hand-declared versions of this idea)
+
+**Value-preserving operation**:
+An executed operation that moves data without changing any value, such as a view, reshape or copy. It is the only kind of operation an inventory may leave unmapped to a site.
+
+**Implementation-introduced numeric operation**:
+An operation only one implementation runs that changes values, such as writing the KV cache in a block-float format; listed in that implementation's inventory and attached to the site it affects.
+
 **Operator inventory**:
-The list of every low-level operation (GEMM, attention, normalization, router call) a model actually runs in one step, with shapes and formats; the result of decomposing a model in the top-down pipeline.
+For one model implementation on one stack, every operation the code actually runs, with the site-list steps it covers, whether its output can be captured, the kernel, shapes and format; checked complete by tracing a real run.
 
 **Drill-down**:
 Attributing a change in the metric families to the operators and layers that created it, using accumulated and local mismatch.
@@ -73,6 +105,10 @@ Attributing a change in the metric families to the operators and layers that cre
 **Propagation**:
 How a mismatch introduced at one level grows, shrinks, or vanishes at the levels above it.
 _Avoid_: amplification (only one direction), compounding
+
+**Reference pack**:
+The released NVIDIA reference outputs for one model and workload (tokens, top-K, probe-subset logits, and operator inputs at every site of the site list), so that someone with only a target vendor's hardware can run the comparison.
+_Avoid_: golden outputs, baseline pack
 
 ### Tool
 

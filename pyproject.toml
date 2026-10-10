@@ -1,0 +1,16 @@
+[project]
+name = "crossmismatchbench"
+version = "0.0.0"
+description = "Trace cross-vendor (NVIDIA vs AMD) mismatch from model outputs down to operators."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

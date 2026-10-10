@@ -1,0 +1,82 @@
+"""Workloads (L5) and the executor that runs one on one stack."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
+
+from .levels import Track
+
+if TYPE_CHECKING:
+    from .model import ModelSpec
+    from .stack import Stack
+
+
+class Mode(str, Enum):
+    GENERATE = "generate"  # inference track: tokens and answers
+    SCORE = "score"  # training track: teacher-forced log-probs on fixed text
+
+
+@dataclass(frozen=True)
+class InputSet:
+    """Prompts pinned to a dataset revision. `domain` is code, math, chat, ... (open question)."""
+
+    dataset: str
+    revision: str
+    split: str
+    n: int
+    domain: str
+    seed: int = 0
+
+
+@dataclass(frozen=True)
+class Workload:
+    name: str
+    track: Track
+    mode: Mode
+    inputs: InputSet
+    max_new_tokens: int = 0  # GENERATE only; greedy decoding
+    top_k_saved: int = 20
+
+    def __post_init__(self) -> None:
+        if (self.mode is Mode.GENERATE) != (self.max_new_tokens > 0):
+            raise ValueError(f"{self.name}: max_new_tokens > 0 exactly when mode is GENERATE")
+
+
+@dataclass(frozen=True)
+class Capture:
+    """What to record inside the model beyond the outputs, for drill-down.
+
+    Sites name entries of the operator inventory. Replay needs the reference's
+    inputs at those sites, so they are recorded on the probe subset only.
+    """
+
+    layer_hidden_states: bool = True
+    operator_sites: tuple[str, ...] = ()
+    probe_prompts: int = 0
+
+
+@dataclass(frozen=True)
+class Outputs:
+    """Artifacts of one executed run, as paths inside the run directory."""
+
+    run_dir: Path
+    tokens: Path | None  # GENERATE: generated token ids per prompt
+    top_k: Path  # top-K ids and logits per position
+    task_scores: Path | None  # per-prompt correctness, when the workload has labels
+    probe_logits: Path | None  # full logits on the probe subset
+    captures: Path | None  # hidden states and operator inputs/outputs per Capture
+
+
+class Executor(Protocol):
+    """Runs a workload for a model on one stack, writing Outputs.
+
+    The stack is the full description of the execution: swaps are already
+    applied to it (swap.apply), and the executor realizes each component,
+    e.g. by registering a kernel as an operator override (tier 2, ADR 0005).
+    An executor that cannot realize a component must raise, not skip it.
+    """
+
+    def run(self, model: "ModelSpec", stack: "Stack", workload: Workload, capture: Capture, run_dir: Path) -> Outputs: ...
