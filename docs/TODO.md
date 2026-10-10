@@ -1,6 +1,6 @@
 # To-do: split between Erland and Ryaas
 
-Status as of 2026-10-10. Decisions behind each item are in `docs/OPEN_QUESTIONS.md` (Q numbers) and `docs/adr/` (ADR numbers). Terms follow `docs/CONTEXT.md`.
+Status as of 2026-10-11 (after the first overnight work session; see the status table below). Decisions behind each item are in `docs/OPEN_QUESTIONS.md` (Q numbers) and `docs/adr/` (ADR numbers). Terms follow `docs/CONTEXT.md`.
 
 **Ownership (Q38).** Erland owns the shared contract and the NVIDIA/AMD side. Ryaas owns the Tenstorrent side. The contract has five parts:
 1. site lists;
@@ -15,6 +15,28 @@ Changing any part of the contract needs both people to agree.
 - Items marked 🔒 need explicit approval before they run (pilots, canonical experiments, anything expensive).
 - A failed experiment is kept, and we discuss it before starting a new branch.
 
+## Status after the overnight session (2026-10-11)
+
+| Item | Status | Where |
+|---|---|---|
+| E1 contract v0 code | Done | `src/crossmismatchbench/`, `docs/ARCHITECTURE.md` |
+| E2 Llama-3.1-8B site list | Done (452 steps) | `sites/llama-3.1-8b.yaml` |
+| E2b HF inventory + completeness check | Done on MI210 with real weights (2,377 ATen ops, all mapped); kernel names attributed. A100 inventory check pending (needs A100) | `inventories/llama-3.1-8b/`, `scripts/check_inventory.py`, `scripts/profile_kernels.py` |
+| E3 metric families | Done, following the ICLR formulas and code. A parity check against ICLR numbers is blocked: the AMD-side OLMoE logits are no longer in `deadline_runs` | `metrics.py` |
+| E4 executor | Done: score and generate modes, step capture; MI210 self-repeat bit-identical on real Llama | `executor.py`, `scripts/run_workload.py` |
+| E5 pilot | **Card drafted, needs approval**, blocked on Q54, Q55, Q56, Q59 | `docs/pilots/E5-llama-a100-mi210.md` |
+| E6 replay and drill-down | Code done; same-device replay reproduces all 452 steps bit for bit on real Llama. Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
+| E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
+| E8 more models | OLMoE site list and inventory done (checked with real weights under `eager` and `grouped_mm` experts). Qwen2.5-7B done but checked on a tiny config only (weights not local) | `sites/`, `inventories/` |
+| E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH variant, safety set and prompt format open (Q57-Q59) | `docs/WORKLOADS.md` |
+| E10 FP8 | Not started | |
+| E11 L0 probes | Earlier MFMA probe wrapped as an L0 probe; reproduces the August MI210 capture bit for bit (20/20 cases). Gap: hipBLASLt uses MI16x16x1 for most Llama GEMMs, but the probe only tests 32x32x8. Paper figures not verified (arXiv blocked by the cluster proxy) | `probes/legacy_mma.py`, `scripts/reproduce_l0_capture.py` |
+| E12 AMD swaps | Not started | |
+| E13 citation | Blocked: arXiv blocked by the proxy; only snippet-level candidates (Mind the Gap uses NVIDIA as the reference) | |
+| R2 for Ryaas | Unblocked once S1 signs off; guide written | `docs/TENSTORRENT_GUIDE.md` |
+
+New open questions raised while working (none decided by the agent): Q54 base vs Instruct checkpoint, Q55 full-logit prompts, Q56 attention backend, Q57 MATH variant, Q58 safety set and judge, Q59 prompt format, Q60 MoE experts implementation.
+
 ## Shared (both)
 
 - [ ] **S1** Review and sign off contract v0 after E1–E3. Sign-off is the start signal for R2. The E2 site list format can be agreed early so R2 can start as soon as E2 exists.
@@ -25,7 +47,7 @@ Changing any part of the contract needs both people to agree.
 ## Erland: contract, NVIDIA and AMD
 
 Contract v0 (do first; it unblocks Ryaas):
-- [ ] **E1** Update the code template to the decisions:
+- [x] **E1** Update the code template to the decisions:
   - generation pairing as a labelled flag, with cross-generation and emulated labels (ADR 0009);
   - a `model_impl` component role (Q42);
   - site lists, operator inventories and compared sites derived per pair (ADR 0010);
@@ -33,12 +55,12 @@ Contract v0 (do first; it unblocks Ryaas):
   - an L0 probe interface built on numeric features (Q40);
   - score-mode capture;
   - the reference pack format (Q47).
-- [ ] **E2** Write the **site list** for Llama-3.1-8B (`sites/llama-3.1-8b.yaml`): the operator-level math steps, with attention as one step (Q50, Q51, ADR 0010). This is what Ryaas builds against.
-- [ ] **E2b** Write the **operator inventory** for HF on A100 and MI210. Build the PyTorch-side completeness check: trace the executed ATen ops, every one maps to a step or is value-preserving, and anything else fails (Q52). Add the code that derives compared sites for a pair from two inventories.
-- [ ] **E3** Implement the metric families: bitwise, values, top-K, tokens, task. Also router agreement, fragility and the self-repeat noise floor.
+- [x] **E2** Write the **site list** for Llama-3.1-8B (`sites/llama-3.1-8b.yaml`): the operator-level math steps, with attention as one step (Q50, Q51, ADR 0010). This is what Ryaas builds against.
+- [x] **E2b** Write the **operator inventory** for HF on A100 and MI210. Build the PyTorch-side completeness check: trace the executed ATen ops, every one maps to a step or is value-preserving, and anything else fails (Q52). Add the code that derives compared sites for a pair from two inventories.
+- [x] **E3** Implement the metric families: bitwise, values, top-K, tokens, task. Also router agreement, fragility and the self-repeat noise floor.
 
 AMD/NVIDIA pipeline:
-- [ ] **E4** Build an HF/PyTorch executor with site capture, in score and generate modes, on A100 and MI210 (Q33).
+- [x] **E4** Build an HF/PyTorch executor with site capture, in score and generate modes, on A100 and MI210 (Q33).
 - [ ] **E5** 🔒 Pilot: Llama-3.1-8B BF16, A100↔MI210, on a small subset. Includes self-repeats on both, one run record and one comparison record end to end.
 - [ ] **E6** Replay of reference inputs at the compared sites (local vs accumulated mismatch), plus a drill-down report.
 - [ ] **E7** Generate reference packs from A100: Llama-3.1-8B first, then Qwen2.5-7B (needed by R3 and R7).
@@ -59,7 +81,7 @@ AMD/NVIDIA pipeline:
 
 ## Ryaas: Tenstorrent (Blackhole p150b)
 
-- [ ] **R0** Read `docs/CONTEXT.md`, ADRs 0006–0010 and this file. Join S1.
+- [ ] **R0** Read `docs/CONTEXT.md`, ADRs 0006–0010, `docs/TENSTORRENT_GUIDE.md` and this file. Join S1.
 - [ ] **R1** Install tt-metal on the p150b and pin the version. Re-check facts that came from cached pages (about April 2026):
   - the dtype list (no FP8; BFLOAT8_B, BFLOAT4_B);
   - the math-fidelity and `fp32_dest_acc_en` defaults;
