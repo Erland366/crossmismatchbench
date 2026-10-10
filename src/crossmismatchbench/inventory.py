@@ -164,7 +164,7 @@ class ComparedSite:
 def compared_sites(sites: SiteList, reference: OperatorInventory, target: OperatorInventory) -> tuple[ComparedSite, ...]:
     """Derive where a pair can be compared (ADR 0010).
 
-    Every step starts as its own group. A group whose outputs are not exposed
+    Every step starts as its own group. A group may not span layers. A group whose outputs are not exposed
     (capturable) on both sides is merged with the groups that consume those
     outputs, until every group ends where both sides expose a tensor. Fusion
     therefore only groups steps when the fused operation hides an
@@ -209,12 +209,12 @@ def compared_sites(sites: SiteList, reference: OperatorInventory, target: Operat
                     changed |= union(s, c)
 
     for block in _blocks(order, find).values():
-        positions = [order[s] for s in block]
-        if positions != list(range(positions[0], positions[0] + len(positions))):
+        layers = {_layer_of(s) for s in block}
+        if len(layers) > 1:
             raise ValueError(
-                f"steps {block[:4]}{'...' if len(block) > 4 else ''} would form one compared site that is not "
-                "consecutive: an uncapturable step feeds several separate steps (for example a rotary table "
-                "used by every layer). Make that step capturable on both sides."
+                f"steps {block[:4]}{'...' if len(block) > 4 else ''} would form one compared site spanning "
+                f"{len(layers)} layers or global steps: an uncapturable step feeds several layers (for example a "
+                "rotary table used by every layer). Make that step capturable on both sides."
             )
 
     introduced: dict[str, list[str]] = {}
@@ -229,6 +229,12 @@ def compared_sites(sites: SiteList, reference: OperatorInventory, target: Operat
         outputs = tuple(s for s in block if any(c not in members for c in consumers[s]) or not consumers[s])
         out.append(ComparedSite(tuple(block), outputs, tuple(introduced.get(root, ()))))
     return tuple(out)
+
+
+def _layer_of(step_id: str) -> str:
+    """"L3" for layer steps ("L3.attn.q"), "global" for steps outside the layers."""
+    head = step_id.split(".", 1)[0]
+    return head if head[:1] == "L" and head[1:].isdigit() else "global"
 
 
 def _blocks(order: dict[str, int], find) -> dict[str, list[str]]:

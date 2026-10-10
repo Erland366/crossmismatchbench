@@ -146,5 +146,15 @@ def test_hidden_shared_step_is_rejected_not_merged_across_layers(tmp_path):
     inv = load_inventory(HF_INV, 2)
     hidden = replace(inv, entries=tuple(replace(e, capturable=False) if e.covers == ("rope_table",) else e
                                         for e in inv.entries))
-    with pytest.raises(ValueError, match="not consecutive"):
+    with pytest.raises(ValueError, match="spanning"):
         compared_sites(sites, inv, hidden)
+
+
+def test_hidden_step_inside_a_layer_merges_with_its_consumer(tmp_path):
+    """A group may skip over steps exposed in between (v hidden until attention)."""
+    sites = small_site_list(tmp_path)
+    inv = load_inventory(HF_INV, 2)
+    hidden_v = replace(inv, entries=tuple(replace(e, capturable=False) if e.covers == ("L0.attn.v",) else e
+                                          for e in inv.entries))
+    cs = {c.id: c for c in compared_sites(sites, inv, hidden_v)}
+    assert cs["L0.attn.v..L0.attn.sdpa"].outputs == ("L0.attn.sdpa",)

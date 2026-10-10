@@ -50,7 +50,7 @@ choices. All commits are on `master` (no remote).
 - **Score-mode and generate-mode logits differ on the same positions** (one prompt 91% bit-equal, the other 100%). This comes from shape-dependent GEMM kernels: one long forward against many growing forwards. Which mode a family is computed in therefore matters.
 - **hipBLASLt picks different MFMA instructions per GEMM** within one Llama layer: `MI16x16x1` for q/k/v/o/down, `MI32x32x1` for gate/up/lm_head.
   - A new `tl.dot` probe (`scripts/l0_mfma_shapes.py`) first reproduced the inline-assembly capture on its 32x32 path (20/20).
-  - On all 21 feature cases, `v_mfma_f32_16x16x16bf16_1k` then gave the same output bits as two chained `v_mfma_f32_32x32x8bf16_1k`.
+  - On all 21 feature cases (one 32×32×16 tile: one 16x16x16 instruction per output block against two chained 32x32x8), `v_mfma_f32_16x16x16bf16_1k` gave the same output bits. This says nothing yet about hipBLASLt GEMMs with K=4096, where the tiling and the order of partial sums (L1) differ as well.
   - Output: `runs/l0-mfma-shapes-mi210.json`, which is not committed (runs/ is git-ignored).
 - **On the OLMoE smoke prompts, the router's 8th and 9th expert probabilities are exactly tied** at some position (`router_gap_min` = 0).
 - **transformers 5.13 defaults OLMoE to `grouped_mm` experts.** The ICLR OLMoE runs likely used it (Q60).

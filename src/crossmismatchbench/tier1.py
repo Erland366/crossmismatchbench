@@ -42,6 +42,9 @@ class Tier1Harness:
     @classmethod
     def load(cls, model_path: Path, settings: dict[str, str], components: Sequence, inventory: OperatorInventory,
              sites: SiteList, device: str) -> "Tier1Harness":
+        if any(c.role == "fp8_linear" for c in components):
+            raise ValueError("tier 1 with FP8 linears is not supported: weights would be quantized on CPU, "
+                             "while full runs quantize on the device")
         model = load_model(model_path, settings, "cpu")
         realize_components(model, components, settings)
         return cls(model, inventory, sites, device)

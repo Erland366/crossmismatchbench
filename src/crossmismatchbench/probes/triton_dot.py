@@ -44,6 +44,9 @@ class TritonDotProbe:
 
     def run_bits(self, a_bits: np.ndarray, b_bits: np.ndarray, c_bits: np.ndarray, repetitions: int = 3) -> np.ndarray:
         """FP32 output bits [32, 32] for BF16 bit patterns A [32, 16], B [16, 32] and FP32 bits C [32, 32]."""
+        if a_bits.shape != (32, 16) or b_bits.shape != (16, 32) or c_bits.shape != (32, 32):
+            raise ValueError(f"case shapes must be A [32,16], B [16,32], C [32,32]; got "
+                             f"{a_bits.shape}, {b_bits.shape}, {c_bits.shape}")
         a = torch.from_numpy(np.ascontiguousarray(a_bits.astype(np.uint16)).view(np.int16)).view(torch.bfloat16)
         b = torch.from_numpy(np.ascontiguousarray(b_bits.astype(np.uint16)).view(np.int16)).view(torch.bfloat16)
         c = torch.from_numpy(np.ascontiguousarray(c_bits.astype(np.uint32)).view(np.float32))

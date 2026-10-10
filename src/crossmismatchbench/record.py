@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -62,6 +62,7 @@ class ComparisonRecord:
     approximations: tuple[str, ...]  # notes of approximate counterparts, reported with results
     families: tuple[FamilyResult, ...]
     drilldown: tuple[SiteMismatch, ...] = ()
+    router: Mapping[str, float] = field(default_factory=dict)  # router agreement (MoE), not a metric family
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,21 @@ def read_record(path: Path) -> dict[str, Any]:
     return payload
 
 
+def check_target_environment(target: Mapping[str, Any], model_path: Path, device: str,
+                             checkpoint_verified: bool = False) -> None:
+    """Refuse to replay a target run on a different device type or checkpoint than it recorded."""
+    import torch
+
+    want = str(target["stack"]["device"]).lower()
+    have = "cpu" if device == "cpu" else torch.cuda.get_device_name(torch.device(device)).lower()
+    if want not in have:
+        raise ValueError(f"target run is on {target['stack']['device']!r}, this device is {have!r}")
+    rev = str(target["model"]["revision"])
+    if not checkpoint_verified and rev not in str(Path(model_path).resolve()):
+        raise ValueError(f"checkpoint path does not contain the recorded revision {rev}; pass "
+                         "--checkpoint-verified after checking it is the same checkpoint")
+
+
 def validate_pair(reference: Mapping[str, Any], target: Mapping[str, Any], kind: str,
                   cross_generation: bool = False, purpose: str = "") -> list[str]:
     """Check that two recorded runs may be compared as `kind` and return the labels to
@@ -127,9 +143,12 @@ def validate_pair(reference: Mapping[str, Any], target: Mapping[str, Any], kind:
     (identical stacks: a noise floor) or "calibration" (same vendor)."""
     from .stack import CalibrationPair, MatchedPair, stack_from_dict
 
+    if reference["run_id"] == target["run_id"] and reference["created_at"] == target["created_at"]:
+        raise ValueError("a run cannot be compared with itself")
     rs, ts = stack_from_dict(reference["stack"]), stack_from_dict(target["stack"])
+    swap_roles = frozenset(c["role"] for s in target.get("swaps", ()) for c in s.get("components", ())) - rs.roles()
     if kind == "matched":
-        labels = MatchedPair(rs, ts, cross_generation=cross_generation).labels()
+        labels = MatchedPair(rs, ts, swap_roles, cross_generation=cross_generation).labels()
     elif kind == "calibration":
         CalibrationPair(rs, ts, purpose)
         labels = [f"calibration: {purpose}"]

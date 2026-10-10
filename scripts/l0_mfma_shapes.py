@@ -40,12 +40,14 @@ def main() -> int:
     recorded = {c["case_id"]: c["output"]["sha256"] for c in cap["cases"]}
     cases = legacy_cases(args.legacy_root / "src", args.legacy_root / cap["case_set"]["path"])
     p32, p16 = TritonDotProbe(32), TritonDotProbe(16)
-    rows, validated, mismatched_validation = [], 0, []
+    rows, validated, mismatched_validation, not_validated = [], 0, [], []
     for case in cases:
         a, b, c = case["a_bf16_bits"], case["b_bf16_bits"], case["accumulator_f32_bits"]
         o32, o16 = p32.run_bits(np.asarray(a), np.asarray(b), np.asarray(c)), p16.run_bits(np.asarray(a), np.asarray(b), np.asarray(c))
         cid = case["case_id"]
-        if cid in recorded:
+        if cid not in recorded:
+            not_validated.append(cid)
+        else:
             if sha(o32) == recorded[cid]:
                 validated += 1
             else:
@@ -54,7 +56,8 @@ def main() -> int:
         rows.append({"case_id": cid, "tags": case.get("tags", []), "elements_differ_16_vs_32": diff})
     result = {
         "device": torch.cuda.get_device_name(0), "instructions_32": p32.instructions, "instructions_16": p16.instructions,
-        "validation": {"cases_matching_inline_capture": validated, "cases_not_matching": mismatched_validation},
+        "validation": {"cases_matching_inline_capture": validated, "cases_not_matching": mismatched_validation,
+                       "cases_without_a_recorded_hash": not_validated},
         "cases": rows,
     }
     args.out.write_text(json.dumps(result, indent=1))

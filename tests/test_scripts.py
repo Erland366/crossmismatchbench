@@ -72,13 +72,13 @@ def test_score_comparison_and_replay_and_tier1_on_a_self_repeat(setup):
     assert s["probe"]["all_bits_equal"] and s["recorded_top_k"]["top1_frac"] == 1.0
     assert len(s["sites"]["p__1"]) == 32
     out = run("scripts/replay_local.py", "--reference", d / "score-a", "--target-run", d / "score-b", "--kind",
-              "self_repeat", "--model-path", d / "model", *common, "--device", "cpu", "--out", d / "replay.json")
+              "self_repeat", "--model-path", d / "model", *common, "--device", "cpu", "--checkpoint-verified", "--out", d / "replay.json")
     assert "0 with accumulated mismatch, 0 with local mismatch" in out
     rep = json.loads((d / "replay.json").read_text())
     assert set(rep["prompts"]["p__1"]["L1.attn.q"]) == {"accumulated", "local"}
     out = run("scripts/tier1_replay.py", "--reference", d / "score-a", "--target-run", d / "score-b", "--kind",
               "self_repeat", "--model-path", d / "model", "--sites", d / "sites.yaml", "--inventory", HF_INV,
-              "--device", "cpu", "--out", d / "tier1.json")
+              "--device", "cpu", "--checkpoint-verified", "--out", d / "tier1.json")
     assert "0 differ from the reference" in out
 
 

@@ -24,7 +24,7 @@ from safetensors.torch import load_file
 from crossmismatchbench.executor import environment
 from crossmismatchbench.inventory import load_inventory
 from crossmismatchbench.metrics import site_value_stats
-from crossmismatchbench.record import read_record, validate_pair
+from crossmismatchbench.record import check_target_environment, read_record, validate_pair
 from crossmismatchbench.sites import EXTERNAL_INPUTS, load_site_list
 from crossmismatchbench.stack import stack_from_dict
 from crossmismatchbench.tier1 import Tier1Harness
@@ -42,12 +42,15 @@ def main() -> int:
     ap.add_argument("--inventory", required=True, type=Path)
     ap.add_argument("--steps", help="comma-separated step ids (default: every step not fed by tokens/positions)")
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--checkpoint-verified", action="store_true",
+                    help="the model path holds the recorded checkpoint even though its path lacks the revision")
     ap.add_argument("--out", required=True, type=Path)
     args = ap.parse_args()
     if args.out.exists():
         raise SystemExit(f"refusing to overwrite {args.out}")
     rrec, trec = read_record(args.reference / "record.json"), read_record(args.target_run / "record.json")
     labels = validate_pair(rrec, trec, args.kind, args.cross_generation, args.purpose)
+    check_target_environment(trec, args.model_path, args.device, args.checkpoint_verified)
     stack = stack_from_dict(trec["stack"])
     sites = load_site_list(args.sites)
     inv = load_inventory(args.inventory, sites.n_layers)

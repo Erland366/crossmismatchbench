@@ -99,6 +99,14 @@ _ACTIVE: dict[str, Any] = {"tracker": None, "on_attention": None}
 
 _WRAPPED_BACKENDS: set[str] = set()
 
+# models whose attention calls get_interface(..., eager_attention_forward) with their own module's function;
+# the eager wrapper resolves that function by module, so other models must be checked before being added
+EAGER_MODULES = frozenset({
+    "transformers.models.llama.modeling_llama",
+    "transformers.models.olmoe.modeling_olmoe",
+    "transformers.models.qwen2.modeling_qwen2",
+})
+
 
 def install_attention_wrapper(model: torch.nn.Module) -> str:
     """Route the model's attention through a wrapper that opens the attention scope
@@ -120,7 +128,11 @@ def install_attention_wrapper(model: torch.nn.Module) -> str:
     original = None if backend == "eager" else ALL_ATTENTION_FUNCTIONS[backend]
 
     def wrapped(module, query, key, value, attention_mask, **kwargs):
-        inner = original or sys.modules[type(module).__module__].eager_attention_forward
+        mod_name = type(module).__module__
+        if original is None and mod_name not in EAGER_MODULES:
+            raise RuntimeError(f"attention wrapper: {mod_name} is not known to use its own eager_attention_forward; "
+                               "add it to hf.EAGER_MODULES after checking its attention code")
+        inner = original or sys.modules[mod_name].eager_attention_forward
         tracker: ScopeTracker | None = _ACTIVE["tracker"]
         if tracker is not None:
             tracker.push(f"{tracker.names[module]}.{ATTENTION_SCOPE}")

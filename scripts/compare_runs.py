@@ -31,8 +31,9 @@ from safetensors.torch import load_file
 
 from crossmismatchbench.drilldown import site_report
 from crossmismatchbench.inventory import compared_sites, load_inventory
-from crossmismatchbench.metrics import (family_results, logit_case_stats, rollout_stats, router_case_stats,
-                                        summarize, topk_case_stats)
+from crossmismatchbench.levels import Level
+from crossmismatchbench.metrics import (FamilyResult, MetricFamily, family_results, logit_case_stats, rollout_stats,
+                                        router_case_stats, summarize, topk_case_stats)
 from crossmismatchbench.record import ComparisonRecord, read_record, validate_pair, write_record
 from crossmismatchbench.sites import load_site_list
 
@@ -78,18 +79,24 @@ def main() -> int:
         rt, tt = json.loads((args.reference / "tokens.json").read_text()), json.loads((args.target / "tokens.json").read_text())
         rollouts = {p: rollout_stats(rt[p], tt[p]) for p in rt}
         eq = [r["equal"] for r in rollouts.values()]
+        firsts = sorted(r["first_divergence"] for r in rollouts.values())
+        median = (firsts[(len(firsts) - 1) // 2] + firsts[len(firsts) // 2]) / 2
         summary["rollouts"] = {"rollout_equal": sum(eq), "rollout_cases": len(eq), "rollout_equal_frac": sum(eq) / len(eq),
-                               "per_prompt": rollouts}
+                               "rollout_median_first_divergence": median, "per_prompt": rollouts}
+        families = (FamilyResult(MetricFamily.TOKENS, Level.L5_WORKLOAD,
+                                 {k: float(v) for k, v in summary["rollouts"].items() if k != "per_prompt"}),)
         summary["note"] = "generate mode: only token agreement; logit and top-K families need score runs"
     else:
         if ri["inputs"] != ti["inputs"]:
-            bad = sorted(p for p in ri["inputs"] if ri["inputs"][p] != ti["inputs"].get(p))
+            bad = sorted(p for p in set(ri["inputs"]) | set(ti["inputs"]) if ri["inputs"].get(p) != ti["inputs"].get(p))
             raise SystemExit(f"score runs ran on different token ids for {len(bad)} prompts, e.g. {bad[:3]}")
         ref_top, tgt_top = load_file(str(args.reference / "top_k.safetensors")), load_file(str(args.target / "top_k.safetensors"))
         prompts = sorted({k.rsplit("/", 1)[0] for k in ref_top})
         per_topk = {p: topk_case_stats(ref_top[f"{p}/argmax"], tgt_top[f"{p}/argmax"], ref_top[f"{p}/top5"],
                                        tgt_top[f"{p}/top5"]) for p in prompts}
         summary["recorded_top_k"] = summarize(per_topk, boot=args.boot)
+        rec_top = {f"recorded_{k}": float(v) for k, v in summary["recorded_top_k"].items()
+                   if isinstance(v, (int, float)) and k not in ("cases",)}
         rp, tp = args.reference / "probe_logits.safetensors", args.target / "probe_logits.safetensors"
         if rp.exists() != tp.exists():
             raise SystemExit("only one run saved probe logits")
@@ -99,10 +106,12 @@ def main() -> int:
                 raise SystemExit("probe prompts differ between runs")
             summary["probe"] = summarize({p: logit_case_stats(rl[p], tl[p]) for p in rl}, boot=args.boot)
             families = family_results(summary["probe"])
+        families = tuple(families) + (FamilyResult(MetricFamily.TOP_K, Level.L4_LOGITS, rec_top),)
         rc, tc = args.reference / "captures", args.target / "captures"
-        if rc.is_dir() != tc.is_dir():
+        has = lambda d: d.is_dir() and any(d.glob("*.safetensors"))
+        if has(rc) != has(tc):
             raise SystemExit("only one run has step captures")
-        if rc.is_dir():
+        if has(rc):
             if not (args.sites and args.reference_inventory and args.target_inventory):
                 raise SystemExit("runs have step captures: pass --sites and both inventories")
             sites = load_site_list(args.sites)
@@ -120,8 +129,9 @@ def main() -> int:
             if per_router:
                 summary["router"] = summarize(per_router, boot=args.boot)
 
+    router = {k: float(v) for k, v in summary.get("router", {}).items() if isinstance(v, (int, float))}
     rec = ComparisonRecord(comparison_id=args.out.stem, reference_run=rr["run_id"], target_run=tr["run_id"],
-                           approximations=tuple(labels), families=families, drilldown=tuple(drill))
+                           approximations=tuple(labels), families=families, drilldown=tuple(drill), router=router)
     write_record(rec, args.out)
     args.out.with_suffix(".summary.json").write_text(json.dumps(summary, indent=1))
     head = summary.get("probe") or summary.get("recorded_top_k") or summary.get("rollouts")

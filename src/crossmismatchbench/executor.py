@@ -177,6 +177,8 @@ class HFExecutor:
         attn = model.config._attn_implementation
         if attn != settings["attn"]:
             raise ValueError(f"model attention is {attn!r}, stack says {settings['attn']!r}")
+        if not is_moe(model.config) and "experts" in settings:
+            raise ValueError("the experts setting has no effect on a dense model")
         if is_moe(model.config):
             if "experts" not in settings:
                 raise ValueError("MoE model: stack settings must name the experts implementation ('experts')")
@@ -296,7 +298,10 @@ def load_model(path: Path, settings: dict[str, str], device: str) -> torch.nn.Mo
 
     check_settings(settings)
     kwargs = {"dtype": DTYPES[settings["dtype"]], "attn_implementation": settings["attn"]}
-    if is_moe(AutoConfig.from_pretrained(path)):
+    moe = is_moe(AutoConfig.from_pretrained(path))
+    if not moe and "experts" in settings:
+        raise ValueError("the experts setting has no effect on a dense model")
+    if moe:
         if "experts" not in settings:
             raise ValueError("MoE model: stack settings must name the experts implementation ('experts')")
         kwargs["experts_implementation"] = settings["experts"]
