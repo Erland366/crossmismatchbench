@@ -102,7 +102,7 @@ AMD/NVIDIA pipeline:
 - [ ] **R4** Replay of reference inputs into one Tenstorrent op at a site (local mismatch).
 - [ ] **R5** Tenstorrent target-side swaps, starting from the faithful configuration: math fidelity (LoFi/HiFi2/HiFi3), `fp32_dest_acc_en`, approximate exp/SFPU modes, `packer_l1_acc`. Each one is recorded as a component.
 - [ ] **R6** Tenstorrent L0 probe through the shared interface: `matmul_tiles` under each fidelity and accumulator setting, measuring the numeric features (Q40). First find out whether raw accumulator bits can be read past the packer.
-- [ ] **R7** Qwen2.5-7B on Tenstorrent, repeating R2–R4 against the E8 site list. Needs E8 and the E7 pack.
+- [ ] **R7** A second shared model on Tenstorrent, repeating R2–R4 against its site list. Qwen2.5-7B is not listed for a single p150, so which model is open (Q62). Needs E8 and an E7 pack.
 - [ ] **R8** Later: TT-XLA (`torch.compile` from HF code) as a `model_impl` swap (Q42).
 
 ## Order and dependencies

@@ -48,7 +48,7 @@ Working list only; resolved answers move into CONTEXT.md (terms) or docs/adr/ (d
 | Q42 | Tenstorrent runs a re-implementation (tt_transformers), not HF code | Model implementation is a component role; tt_transformers an approximate counterpart; TT-XLA from HF code later as a target-side swap | DECIDED (2026-10-10) |
 | Q43 | Tenstorrent counterpart of BF16 | Most faithful setting (BF16, HiFi4, FP32 dest, no approx); BFP8 as a both-sides format with NVIDIA emulating; fidelity/accumulator/approx as target-side swaps | DECIDED (2026-10-10); further TT configurations stay open as additional swaps |
 | Q44 | Tenstorrent hardware and its NVIDIA pairing | | DECIDED (2026-10-10): Blackhole p150b; A100 primary reference, H200 second check; always labelled cross-generation |
-| Q45 | Models shared across AMD and Tenstorrent | Llama-3.1-8B plus a second TT-supported dense model (Qwen2.5-7B); paper 1 list stays Q16; MoE on TT out until single-chip support | DECIDED (2026-10-10) |
+| Q45 | Models shared across AMD and Tenstorrent | Llama-3.1-8B plus a second TT-supported dense model (Qwen2.5-7B); paper 1 list stays Q16; MoE on TT out until single-chip support | DECIDED (2026-10-10); **premise revisited 2026-10-11**: tt-metal main lists Qwen 2.5 7B only for n300 (Wormhole, TP=2), not for a single p150 -> Q62 |
 | Q46 | Inputs beyond the Q17 base set | Add safety (refusal flips); long context with the FP8 KV-cache swap; chat not planned | DECIDED (2026-10-10) |
 | Q47 | Reference pack | See Q25 | DECIDED (2026-10-10) |
 | Q49 | FP4 and the same-source bridge | FP4/MXFP4 out of scope for paper 1 (emulation as future work); same-source Triton bridge kept as an AMD-only accumulation-path swap | DECIDED (2026-10-10); updates Q12 and Q27 |
@@ -64,6 +64,7 @@ Working list only; resolved answers move into CONTEXT.md (terms) or docs/adr/ (d
 | Q59 | Prompt format: chat template, answer extraction, questions per dataset, training-track corpus | See docs/WORKLOADS.md | OPEN (raised 2026-10-11 during E9) |
 | Q60 | MoE experts implementation on both sides (HF `eager` loop, `batched_mm`, `grouped_mm`) | Not decided by agent. Executor requires `experts` for MoE models. Fact: transformers 5.13.0 defaults to `grouped_mm`, and the ICLR scripts never set it, so the ICLR OLMoE runs most likely used `grouped_mm` (not verified from their records) | OPEN (raised 2026-10-11 during E8) |
 | Q61 | Which pre-quantized FP8 checkpoint supplies the shared weights and weight scales (ADR 0009) | Not decided by agent. `fp8.py` takes FP8 weights plus per-channel or per-tensor scales; `from_linear` quantizes BF16 weights per channel for tests | OPEN (raised 2026-10-11 during E10) |
+| Q62 | Second dense model shared with Tenstorrent, now that Qwen2.5-7B is not listed for a single p150 (tt-metal main, read 2026-10-11) | Not decided by agent. Options: run Qwen2.5-7B on the p150b anyway (unlisted, may not fit or work), pick another model tt_transformers lists for p150, or keep Llama-3.1-8B as the only shared model | OPEN (raised 2026-10-11) |
 
 ## Notes from reading DriftBench
 - PRI = XGBoost on 19 one-hot identity columns + 36 pairwise interactions + 1 undescribed derived feature; target = flip rate vs H100/FP16/vLLM over 420 (config, workload) rows.

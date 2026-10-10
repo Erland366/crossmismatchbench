@@ -4,6 +4,15 @@ This page explains how the Tenstorrent side plugs into the shared contract
 (Q38, ADR 0010). The HF side for NVIDIA and AMD is already built, and its
 files are worked examples for everything below. Terms follow `docs/CONTEXT.md`.
 
+## Facts checked on 2026-10-11 (tt-metal main, via a summarizing fetcher; re-verify in R1)
+
+- **Releases:** latest stable is `v0.79.0` (2026-09-18). `v0.80.0` is at rc4, and the newest dev tag is `v0.81.0-dev20261010`.
+- **Models:** `models/README.md` lists Llama 3.1 8B on p150, with the row tagged `v0.64.0-dev20251030`, and notes that "Blackhole software optimization is under active development". Qwen 2.5 7B is listed only for n300 (Wormhole, TP=2), not for p150 (Q62). No MoE model is listed for a single Blackhole card.
+- **Dtypes:** `tensor.rst` lists uint16, uint32, float32, bfloat16 and bfloat8_b. There is no FP8.
+- **Precision modes:** in `tt_transformers` even the "accuracy" mode keeps WQKV, WO and the KV cache in BFP8. Its MLP linears use HiFi2 with `fp32_dest_acc_en=False`. The faithful configuration of Q43 (BF16 everywhere, HiFi4, FP32 accumulation, no approximations) is therefore **not a built-in mode** and needs explicit model-config overrides.
+- **Op capture for R2b:** `ttnn.graph.begin_graph_capture()` / `end_graph_capture()` (`ttnn/ttnn/graph.py`), plus `full_graph_capture(report_path)` as a context manager. The node schema has not been read yet.
+- **TT-XLA (R8):** no evidence yet of HF Llama-3.1-8B running end to end on Blackhole. The only demos found are small Llama models.
+
 ## What you receive
 
 | File | What it is |
