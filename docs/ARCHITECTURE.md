@@ -13,7 +13,7 @@ GPU is a `Protocol` with no implementation yet.
 | Implementation adapter | `adapter.py` | `ImplementationAdapter` protocol, `check_value_preserving` |
 | Tier 1 operator harness (ADR 0005) | `tier1.py` | `Tier1Harness`: recorded inputs into single operators on the device, without running the model; same replay rules as tier 2 |
 | HF implementation | `hf.py` | scope tracking, `trace_aten`, `HFInventoryChecker`, `capture_steps` |
-| L0 probe | `probe.py`, `probes/legacy_mma.py` | `L0Features`, `L0Case`, `L0Probe` protocol; `LegacyMMAProbe` wraps the earlier inline-assembly MMA/MFMA kernels |
+| L0 probe | `probe.py`, `probes/legacy_mma.py`, `probes/triton_dot.py` | `L0Features`, `L0Case`, `L0Probe` protocol; `LegacyMMAProbe` wraps the earlier inline-assembly MMA/MFMA kernels |
 | Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007/0009), `CalibrationPair` |
 | Run the workload | `workload.py`, `executor.py` | `Workload`, `InputSet`, `Capture`, `Executor` protocol, `Outputs`; `HFExecutor` (score and generate modes, step captures), `PromptInput`, `environment()` |
 | Measure | `metrics.py` | the ICLR definitions: `logit_case_stats`, `topk_case_stats`, `router_case_stats`, `rollout_stats`, `task_stats`, `site_value_stats`, `fragility`, `summarize` (paired bootstrap), `family_results` |
@@ -33,6 +33,7 @@ Scripts (each prints its usage in its docstring):
 | `scripts/replay_local.py` | Replay a reference run's captured inputs on the target stack rebuilt from the target run's record: local vs accumulated mismatch per site |
 | `scripts/tier1_replay.py` | Tier 1: replay recorded reference inputs into every operator of the target stack, without a forward |
 | `scripts/profile_kernels.py` | List the GPU kernels each inventory entry launches (`inventories/<model>/<impl>-<device>.kernels.json`) |
+| `scripts/l0_mfma_shapes.py` | Run the L0 feature cases through `tl.dot` with 32x32 and 16x16 MFMA shapes; the 32x32 path must reproduce the inline-assembly capture |
 | `scripts/reproduce_l0_capture.py` | Re-run an earlier inline-assembly L0 capture and check every output hash |
 
 `reproduce_l0_capture.py` runs with the earlier project's environment (torch
