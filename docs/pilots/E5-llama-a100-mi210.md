@@ -22,6 +22,7 @@ claim is made from it.
 | Reference | A100 (Slurm cluster used for ICLR), CUDA 12.8 build of torch 2.7.1 | Decided (Q14) |
 | Target | MI210 (`faculty` partition), ROCm 6.3 build of torch 2.7.1 | Decided |
 | Framework | transformers 5.13.0, HF implementation (`model_impl=hf:5.13.0`) on both sides | Decided (Q33), matches ICLR |
+| GEMM library | torch default on each side: cuBLASLt on A100, hipBLASLt on MI210 (declared counterpart; `--component gemm=hipBLASLt:<ver>:cuBLASLt`) | Proposal (rocBLAS / cuBLAS is a later E12 swap) |
 | dtype | bf16 | Decided |
 | Attention | `eager` (as in ICLR) or `sdpa` | **OPEN, Q56** |
 | Batch size | 1 | Decided |
