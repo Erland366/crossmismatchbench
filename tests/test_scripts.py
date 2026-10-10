@@ -41,7 +41,7 @@ def setup(tmp_path_factory):
     raw["n_layers"] = 2
     (d / "sites.yaml").write_text(yaml.safe_dump(raw))
     base = ["--model-path", d / "model", "--model-id", "tiny/llama", "--revision", "abc123", "--vendor", "amd",
-            "--device-name", "cpu", "--generation", "gen-a", "--setting", "dtype=bf16", "--setting", "attn=eager",
+            "--device-name", "cpu", "--generation", "gen-a", "--setting", "dtype=bf16", "--component", "attention=eager:x",
             "--setting", "batch_size=1", "--setting", "kv_cache=false", "--prompts", d / "prompts.json",
             "--device", "cpu"]
     gen = ["--workload-name", "g", "--track", "inference", "--mode", "generate", "--max-new-tokens", "5"]

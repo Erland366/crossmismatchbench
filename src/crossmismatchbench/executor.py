@@ -2,10 +2,8 @@
 
 Settings it requires on the stack (never defaulted, since each changes results):
     dtype        "bf16" | "fp16" | "fp32"
-    attn         an HF attention implementation, e.g. "eager" (ICLR runs) or "sdpa"
     batch_size   "1" (the only supported value for now)
     kv_cache     "true" | "false", used by generate mode
-    experts      MoE models only: an HF experts implementation ("eager", "batched_mm", "grouped_mm")
     format       optional: "fp8_w8a8" requires an fp8_linear component (ADR 0009: the format is
                  shared by both sides, the emulated or native path is each side's component)
 Any other setting raises: a recorded setting must have an effect.
@@ -13,6 +11,10 @@ Any other setting raises: a recorded setting must have an effect.
 Components it realizes (any other role raises, so a recorded component is never
 just a label):
     model_impl   name "hf", version = the installed transformers version
+    attention    required: an HF attention implementation, e.g. "eager" (ICLR runs) or "sdpa";
+                 a kernel choice, so a target-side swap may change it (swap table, proposal)
+    experts      required for MoE models, refused for dense ones: an HF experts
+                 implementation ("eager", "batched_mm", "grouped_mm")
     gemm         cuBLASLt | cuBLAS on CUDA builds, hipBLASLt | rocBLAS on ROCm builds,
                  selected with torch.backends.cuda.preferred_blas_library; the library
                  version is recorded as given and not verified
@@ -59,8 +61,8 @@ if TYPE_CHECKING:
 from .workload import Capture, Mode, Outputs, Workload
 
 DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
-REQUIRED_SETTINGS = ("dtype", "attn", "batch_size", "kv_cache")
-OPTIONAL_SETTINGS = ("experts", "format")
+REQUIRED_SETTINGS = ("dtype", "batch_size", "kv_cache")
+OPTIONAL_SETTINGS = ("format",)
 
 
 @dataclass(frozen=True)
@@ -153,6 +155,8 @@ def realize_components(model: torch.nn.Module, components: Sequence["Component"]
                 raise ValueError(f"gemm library {c.name!r} cannot be selected on a {platform_name} build "
                                  f"(choices: {[n for p, n in BLAS if p == platform_name]})")
             torch.backends.cuda.preferred_blas_library(backend)
+        elif c.role in ("attention", "experts"):
+            pass  # applied when the model is loaded (load_kwargs) and checked by HFExecutor
         elif c.role == "fp8_linear":
             from .fp8 import swap_linears
 
@@ -174,17 +178,13 @@ class HFExecutor:
         check_settings(settings)
         if model.dtype != DTYPES[settings["dtype"]]:
             raise ValueError(f"model is {model.dtype}, stack says {settings['dtype']}")
-        attn = model.config._attn_implementation
-        if attn != settings["attn"]:
-            raise ValueError(f"model attention is {attn!r}, stack says {settings['attn']!r}")
-        if not is_moe(model.config) and "experts" in settings:
-            raise ValueError("the experts setting has no effect on a dense model")
-        if is_moe(model.config):
-            if "experts" not in settings:
-                raise ValueError("MoE model: stack settings must name the experts implementation ('experts')")
-            if model.config._experts_implementation != settings["experts"]:
-                raise ValueError(f"model experts implementation is {model.config._experts_implementation!r}, "
-                                 f"stack says {settings['experts']!r}")
+        loaded = load_kwargs(model.config, components)
+        if model.config._attn_implementation != loaded["attn_implementation"]:
+            raise ValueError(f"model attention is {model.config._attn_implementation!r}, stack says "
+                             f"{loaded['attn_implementation']!r}")
+        if "experts_implementation" in loaded and model.config._experts_implementation != loaded["experts_implementation"]:
+            raise ValueError(f"model experts implementation is {model.config._experts_implementation!r}, "
+                             f"stack says {loaded['experts_implementation']!r}")
         realize_components(model, components, settings)
         self.model = model
         self.settings = settings
@@ -293,16 +293,25 @@ def is_moe(config) -> bool:
     return any(getattr(config, k, None) for k in ("num_experts", "num_local_experts"))
 
 
-def load_model(path: Path, settings: dict[str, str], device: str) -> torch.nn.Module:
+def load_kwargs(config, components: Sequence["Component"]) -> dict[str, str]:
+    """from_pretrained arguments set by the attention and experts components; raises if a
+    required one is missing or one is given that has no effect."""
+    by_role = {c.role: c for c in components}
+    if "attention" not in by_role:
+        raise ValueError("stack lacks an 'attention' component (e.g. attention=eager:<torch version>)")
+    kwargs = {"attn_implementation": by_role["attention"].name}
+    if is_moe(config):
+        if "experts" not in by_role:
+            raise ValueError("MoE model: stack lacks an 'experts' component (e.g. experts=grouped_mm:<version>)")
+        kwargs["experts_implementation"] = by_role["experts"].name
+    elif "experts" in by_role:
+        raise ValueError("an experts component has no effect on a dense model")
+    return kwargs
+
+
+def load_model(path: Path, settings: dict[str, str], device: str, components: Sequence["Component"]) -> torch.nn.Module:
     from transformers import AutoConfig, AutoModelForCausalLM
 
     check_settings(settings)
-    kwargs = {"dtype": DTYPES[settings["dtype"]], "attn_implementation": settings["attn"]}
-    moe = is_moe(AutoConfig.from_pretrained(path))
-    if not moe and "experts" in settings:
-        raise ValueError("the experts setting has no effect on a dense model")
-    if moe:
-        if "experts" not in settings:
-            raise ValueError("MoE model: stack settings must name the experts implementation ('experts')")
-        kwargs["experts_implementation"] = settings["experts"]
+    kwargs = {"dtype": DTYPES[settings["dtype"]], **load_kwargs(AutoConfig.from_pretrained(path), components)}
     return AutoModelForCausalLM.from_pretrained(path, **kwargs).to(device).eval()

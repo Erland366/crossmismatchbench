@@ -24,7 +24,7 @@ claim is made from it.
 | Framework | transformers 5.13.0, HF implementation (`model_impl=hf:5.13.0`) on both sides | Decided (Q33), matches ICLR |
 | GEMM library | torch default on each side: cuBLASLt on A100, hipBLASLt on MI210 (declared counterpart; `--component gemm=hipBLASLt:<ver>:cuBLASLt`) | Proposal (rocBLAS / cuBLAS is a later E12 swap) |
 | dtype | bf16 | Decided |
-| Attention | `eager` (as in ICLR) or `sdpa` | **OPEN, Q56** |
+| Attention component | `attention=eager` (as in ICLR) or `sdpa`, the same on both sides for the pilot | **OPEN, Q56** |
 | Batch size | 1 | Decided |
 | KV cache in generation | proposal: `false` (exact recompute, matching "no KV cache during evaluation" in ICLR) | Proposal |
 | TF32 / deterministic modes | off / off (torch defaults; recorded in `environment`) | Matches ICLR |

@@ -44,6 +44,16 @@ choices. All commits are on `master` (no remote).
    - `where` is value-preserving only at model scope;
    - the replay JSON merge and the dotted-filename bugs are fixed.
 
+5. **Design fix:** the attention backend and the MoE experts implementation are now **components** (`attention`, `experts`), not shared settings. Kernel choices can then be AMD-side swaps, as the proposal's swap table says. Shared settings are now dtype, batch size, KV cache and number format.
+6. **A second review** of the fixes and the newer code found no silent wrong-number bugs. Its smaller findings are fixed:
+   - The grouping check works per layer instead of by adjacency. The adjacency version wrongly blocked hiding v until attention.
+   - Comparison records carry every result: token agreement, recorded top-K and router agreement.
+   - The eager attention wrapper accepts only model families checked to use their own eager function.
+   - Tier 1 refuses FP8, because it would quantize on CPU.
+   - The replay scripts check the target device and checkpoint.
+   - A dense model refuses an experts component.
+   - The L0 script names unvalidated cases.
+
 ### Observations (smoke tests only, not results)
 
 - An MI210 self-repeat is bit-identical at every site for Llama and OLMoE, which agrees with the ICLR audit.

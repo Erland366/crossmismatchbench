@@ -59,7 +59,7 @@ def main() -> int:
     cs = compared_sites(sites, load_inventory(args.reference_inventory, sites.n_layers), tgt_inv)
     if any(len(c.steps) != 1 for c in cs):
         raise SystemExit("HF replay handles single-step compared sites only; grouped sites need the target adapter")
-    model = load_model(args.model_path, settings, args.device)
+    model = load_model(args.model_path, settings, args.device, stack.components)
     realize_components(model, stack.components, settings)
     result: dict[str, object] = {"environment": environment(), "labels": labels, "target_stack": trec["stack"],
                                  "prompts": {}}

@@ -49,7 +49,7 @@ def main() -> int:
     sites = load_site_list(args.sites)
     inv = load_inventory(args.target_inventory, sites.n_layers)
     runs = run_swap_path(args.reference, stack_of(args.start_run), load_swaps(args.swaps),
-                         lambda st: load_model(args.model_path, dict(st.settings), args.device), inv,
+                         lambda st: load_model(args.model_path, dict(st.settings), args.device, st.components), inv,
                          Capture(probe_prompts=args.probe_prompts, steps=None), args.out_dir)
     summary = []
     for run in runs:

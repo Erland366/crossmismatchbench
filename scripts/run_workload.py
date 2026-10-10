@@ -4,8 +4,8 @@ Usage (score mode on reference continuations, capturing all steps on 2 probe pro
     python scripts/run_workload.py --run-dir runs/<id> --role target \
         --model-path <snapshot dir> --model-id unsloth/Llama-3.1-8B-Instruct --revision <hash> \
         --vendor amd --device-name MI210 --generation gen-a \
-        --component gemm=hipBLASLt:<ver>:cuBLAS --component model_impl=hf:5.13.0 \
-        --setting dtype=bf16 --setting attn=eager --setting batch_size=1 --setting kv_cache=false \
+        --component gemm=hipBLASLt:<ver>:cuBLASLt --component model_impl=hf:5.13.0 --component attention=eager:2.7.1 \
+        --setting dtype=bf16 --setting batch_size=1 --setting kv_cache=false \
         --workload-name smoke --track training --mode score --prompts prompts.json \
         --continuations-from runs/<reference run> --probe-prompts 2 --capture-steps all \
         --sites sites/llama-3.1-8b.yaml --inventory inventories/llama-3.1-8b/hf-mi210.yaml
@@ -90,7 +90,7 @@ def main() -> int:
                   tuple(parse_component(c) for c in args.component), settings)
     mode = Mode(args.mode)
     model_spec = ModelSpec(args.model_id, args.revision)
-    model = load_model(args.model_path, settings, args.device)
+    model = load_model(args.model_path, settings, args.device, stack.components)
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.model_path)

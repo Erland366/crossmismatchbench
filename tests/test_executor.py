@@ -9,26 +9,30 @@ from crossmismatchbench.executor import HFExecutor, PromptInput
 from crossmismatchbench.inventory import load_inventory
 from crossmismatchbench.levels import Track
 from crossmismatchbench.metrics import logit_case_stats
+from crossmismatchbench.stack import Component
 from crossmismatchbench.workload import Capture, InputSet, Mode, Workload
 
 from test_hf import HF_INV, tiny_llama
 
-SETTINGS = {"dtype": "bf16", "attn": "sdpa", "batch_size": "1", "kv_cache": "false"}
+SETTINGS = {"dtype": "bf16", "batch_size": "1", "kv_cache": "false"}
+ATTN = (Component("attention", "sdpa", "x"),)
 INPUTS = InputSet("synthetic", "none", "test", 2, "test")
 PROMPTS = [PromptInput("a/1", (1, 5, 9, 2), (7, 7, 3)), PromptInput("b/2", (4, 4), (8, 1, 2, 6))]
 
 
-def executor(device="cpu", **over):
+def executor(device="cpu", attention="sdpa", **over):
     model = tiny_llama().to(device)
     model.generation_config.eos_token_id = 96
-    return HFExecutor(model, {**SETTINGS, **over}, load_inventory(HF_INV, 2))
+    return HFExecutor(model, {**SETTINGS, **over}, load_inventory(HF_INV, 2), (Component("attention", attention, "x"),))
 
 
 def test_settings_are_required():
     with pytest.raises(ValueError, match="never defaults"):
         HFExecutor(tiny_llama(), {"dtype": "bf16"})
-    with pytest.raises(ValueError, match="attention"):
-        executor(attn="eager")
+    with pytest.raises(ValueError, match="model attention"):
+        executor(attention="eager")
+    with pytest.raises(ValueError, match="lacks an 'attention' component"):
+        HFExecutor(tiny_llama(), SETTINGS)
 
 
 def test_score_mode_writes_topk_probe_and_captures(tmp_path):
@@ -124,3 +128,15 @@ def test_gemm_library_selection_on_rocm():
             realize_components(model, [Component("gemm", "cuBLAS", "x")])
     finally:
         torch.backends.cuda.preferred_blas_library("cublaslt")
+
+
+def test_experts_component_is_required_for_moe_and_refused_for_dense():
+    from crossmismatchbench.executor import load_kwargs
+    from test_hf import tiny_olmoe
+
+    with pytest.raises(ValueError, match="lacks an 'experts'"):
+        load_kwargs(tiny_olmoe().config, ATTN)
+    assert load_kwargs(tiny_olmoe().config, ATTN + (Component("experts", "grouped_mm", "x"),))[
+        "experts_implementation"] == "grouped_mm"
+    with pytest.raises(ValueError, match="no effect on a dense"):
+        load_kwargs(tiny_llama().config, ATTN + (Component("experts", "eager", "x"),))
