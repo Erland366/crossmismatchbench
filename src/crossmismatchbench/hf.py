@@ -14,6 +14,9 @@ Capture rules (`capture`), used by the executor in score mode:
     {hook: attention_qk, module: <attention module>}  q and k after rotary, cat on the head dim
     {hook: attention_out, module: <attention module>} attention output, heads merged
 
+An inventory's `value_preserving` list names ops that may run unmapped, either
+by op name anywhere ("view") or for one scope only ("model:where").
+
 The completeness check traces with use_cache=False (score mode, ADR 0010).
 """
 
@@ -33,7 +36,6 @@ if TYPE_CHECKING:
     from .sites import SiteList
 
 ATTENTION_SCOPE = "attention"
-_WRAPPED_PREFIX = "cmb_"
 
 
 @dataclass
@@ -95,25 +97,33 @@ captured_calls: dict[int, dict[str, AttentionCall]] = {}
 _ACTIVE: dict[str, Any] = {"tracker": None, "on_attention": None}
 
 
+_WRAPPED_BACKENDS: set[str] = set()
+
+
 def install_attention_wrapper(model: torch.nn.Module) -> str:
     """Route the model's attention through a wrapper that opens the attention scope
-    and reports q/k (after rotary) and the output. The wrapped backend is the one
-    the model was configured with; returns its name."""
+    and reports q/k (after rotary) and the output.
+
+    The wrapper is registered under the backend's own name ("eager", "sdpa", ...),
+    so everything keyed on that name, the causal-mask construction in particular,
+    is unchanged; with no tracker or callback active it only calls the original
+    function. (Registering it under a new name made transformers skip the causal
+    mask for eager attention.) Returns the backend name."""
+    import sys
+
     from transformers import AttentionInterface
-    from transformers.models.llama.modeling_llama import eager_attention_forward
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     backend = model.config._attn_implementation
-    if backend.startswith(_WRAPPED_PREFIX):
-        return backend[len(_WRAPPED_PREFIX):]
-    inner = eager_attention_forward if backend == "eager" else ALL_ATTENTION_FUNCTIONS[backend]
+    if backend in _WRAPPED_BACKENDS:
+        return backend
+    original = None if backend == "eager" else ALL_ATTENTION_FUNCTIONS[backend]
 
     def wrapped(module, query, key, value, attention_mask, **kwargs):
+        inner = original or sys.modules[type(module).__module__].eager_attention_forward
         tracker: ScopeTracker | None = _ACTIVE["tracker"]
-        name = None
         if tracker is not None:
-            name = f"{tracker.names[module]}.{ATTENTION_SCOPE}"
-            tracker.push(name)
+            tracker.push(f"{tracker.names[module]}.{ATTENTION_SCOPE}")
         try:
             out, weights = inner(module, query, key, value, attention_mask, **kwargs)
         finally:
@@ -124,8 +134,8 @@ def install_attention_wrapper(model: torch.nn.Module) -> str:
             cb(module, query, key, out, AttentionCall(inner, attention_mask, kwargs))
         return out, weights
 
-    AttentionInterface.register(_WRAPPED_PREFIX + backend, wrapped)
-    model.set_attn_implementation(_WRAPPED_PREFIX + backend)
+    AttentionInterface.register(backend, wrapped)
+    _WRAPPED_BACKENDS.add(backend)
     return backend
 
 
@@ -197,7 +207,7 @@ def check_inventory(inventory: OperatorInventory, ops: list[TracedOp]) -> CheckR
             used.add(owners.pop())
         elif len(owners) > 1:
             unmapped.append(f"{t.scope}:{t.op}#{t.occurrence} (ambiguous: {sorted(owners)})")
-        elif t.floating_output and t.op not in preserving:
+        elif t.floating_output and t.op not in preserving and f"{t.scope}:{t.op}" not in preserving:
             unmapped.append(f"{t.scope}:{t.op}#{t.occurrence}")
     unused = [e.impl_op for e in inventory.entries if _rules(e) and e.impl_op not in used]
     return CheckReport(inventory.implementation, len(ops), tuple(dict.fromkeys(unmapped)), tuple(unused))
@@ -403,7 +413,7 @@ def profile_kernels(model: torch.nn.Module, inventory: OperatorInventory, input_
     Module scopes are marked with profiler ranges; each ATen op that launched
     kernels is attributed to its innermost scope and then to the inventory entry
     whose match rule covers it. Kernels from ops no entry owns are reported under
-    "<unattributed>" rather than dropped."""
+    "<unattributed:scope:op>" rather than dropped."""
     from torch.autograd.profiler import record_function
     from torch.profiler import ProfilerActivity, profile
 
@@ -467,6 +477,6 @@ def profile_kernels(model: torch.nn.Module, inventory: OperatorInventory, input_
                  if (r["ops"] == "*" or op in r["ops"]) and (occ is None or r.get("occurrence", occ) == occ)]
         explicit = [e for e, r in by_scope.get(scope, ()) if e in cands and r["ops"] != "*"]
         cands = explicit or cands
-        owner = cands[0].impl_op if len({c.impl_op for c in cands}) == 1 else "<unattributed>"
+        owner = cands[0].impl_op if len({c.impl_op for c in cands}) == 1 else f"<unattributed:{scope}:{op}>"
         out[owner].update(k.name for k in ev.kernels)
     return {k: sorted(v) for k, v in sorted(out.items())}

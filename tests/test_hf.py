@@ -171,3 +171,22 @@ def test_profile_kernels_attributes_every_entry():
     model = tiny_llama("eager").to("cuda:0")
     kernels = profile_kernels(model, inv, torch.randint(0, 97, (1, 7), device="cuda:0"))
     assert {e.impl_op for e in inv.entries} <= set(kernels)
+
+
+@pytest.mark.parametrize("make", ["llama-eager", "llama-sdpa", "olmoe"])
+def test_attention_wrapper_never_changes_outputs(make):
+    """Regression: registering the wrapper under a new backend name made transformers
+    drop the causal mask for eager attention."""
+    from crossmismatchbench.hf import install_attention_wrapper
+
+    model = {"llama-eager": lambda: tiny_llama("eager"), "llama-sdpa": lambda: tiny_llama("sdpa"),
+             "olmoe": tiny_olmoe}[make]()
+    ids = torch.randint(0, 97, (1, 9))
+    with torch.no_grad():
+        plain = model(input_ids=ids, use_cache=False).logits
+        install_attention_wrapper(model)
+        wrapped = model(input_ids=ids, use_cache=False).logits
+        inv = load_inventory(OLMOE_INV if make == "olmoe" else HF_INV, 2)
+        with capture_steps(model, inv):
+            captured = model(input_ids=ids, use_cache=False).logits
+    assert torch.equal(plain, wrapped) and torch.equal(plain, captured)

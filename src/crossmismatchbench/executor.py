@@ -6,6 +6,9 @@ Settings it requires on the stack (never defaulted, since each changes results):
     batch_size   "1" (the only supported value for now)
     kv_cache     "true" | "false", used by generate mode
     experts      MoE models only: an HF experts implementation ("eager", "batched_mm", "grouped_mm")
+    format       optional: "fp8_w8a8" requires an fp8_linear component (ADR 0009: the format is
+                 shared by both sides, the emulated or native path is each side's component)
+Any other setting raises: a recorded setting must have an effect.
 
 Components it realizes (any other role raises, so a recorded component is never
 just a label):
@@ -14,7 +17,8 @@ just a label):
                  selected with torch.backends.cuda.preferred_blas_library; the library
                  version is recorded as given and not verified
     fp8_linear   "emulated" | "native": every Linear except lm_head becomes an FP8
-                 W8A8 linear (fp8.py, ADR 0009), quantized from the loaded weights
+                 W8A8 linear (fp8.py, ADR 0009), quantized from the loaded weights;
+                 needs setting format=fp8_w8a8; not supported for MoE models yet
 
 Score mode is teacher-forced: each prompt is its input tokens followed by
 fixed continuation tokens, and the logits that predict the continuation are
@@ -22,7 +26,11 @@ recorded, one forward per prompt, without a KV cache. Generate mode is greedy
 decoding until an end-of-sequence token or `max_new_tokens`.
 
 Artifacts written to the run directory:
-    top_k.safetensors         "<prompt>/indices" (int64), "<prompt>/values" (model dtype), [positions, K]
+    inputs.json               mode and the exact token ids each prompt ran on (score: prompt +
+                              continuation; generate: prompt)
+    top_k.safetensors         "<prompt>/indices" (int64), "<prompt>/values" (model dtype), [positions, K];
+                              "<prompt>/argmax" and "<prompt>/top5": the native argmax and top-5
+                              (K = 5 call), used by the recorded top-K family
     tokens.json               generate mode: generated tokens per prompt
     probe_logits.safetensors  full logits [positions, vocab] for the probe prompts
     captures/<prompt>.safetensors  step outputs for the probe prompts (score mode only)
@@ -52,6 +60,7 @@ from .workload import Capture, Mode, Outputs, Workload
 
 DTYPES = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}
 REQUIRED_SETTINGS = ("dtype", "attn", "batch_size", "kv_cache")
+OPTIONAL_SETTINGS = ("experts", "format")
 
 
 @dataclass(frozen=True)
@@ -109,6 +118,11 @@ def check_settings(settings: dict[str, str]) -> None:
         raise ValueError("only batch_size 1 is supported so far")
     if settings["kv_cache"] not in ("true", "false"):
         raise ValueError(f"kv_cache must be 'true' or 'false', got {settings['kv_cache']!r}")
+    unknown = set(settings) - set(REQUIRED_SETTINGS) - set(OPTIONAL_SETTINGS)
+    if unknown:
+        raise ValueError(f"the HF executor has no effect for settings {sorted(unknown)}; refusing to record them")
+    if settings.get("format", "fp8_w8a8") != "fp8_w8a8":
+        raise ValueError(f"unsupported format {settings['format']!r}")
 
 
 BLAS = {
@@ -117,9 +131,15 @@ BLAS = {
 }
 
 
-def realize_components(model: torch.nn.Module, components: Sequence["Component"]) -> None:
+def realize_components(model: torch.nn.Module, components: Sequence["Component"],
+                       settings: dict[str, str] | None = None) -> None:
     """Apply every stack component to this process and model, or raise."""
+    settings = settings or {}
     platform_name = "hip" if torch.version.hip else "cuda"
+    has_fp8 = any(c.role == "fp8_linear" for c in components)
+    if has_fp8 != (settings.get("format") == "fp8_w8a8"):
+        raise ValueError("an fp8_linear component and the setting format=fp8_w8a8 go together (ADR 0009: the "
+                         "format is shared by both sides)")
     for c in components:
         if c.role == "model_impl":
             import transformers
@@ -138,6 +158,9 @@ def realize_components(model: torch.nn.Module, components: Sequence["Component"]
 
             if c.name not in ("emulated", "native"):
                 raise ValueError(f"fp8_linear must be 'emulated' or 'native', got {c.name!r}")
+            if is_moe(model.config):
+                raise ValueError("FP8 for MoE models is not implemented: router and expert weights are not "
+                                 "nn.Linear, so swapping only the attention projections would mislabel the run")
             swap_linears(model, c.name)
         else:
             raise ValueError(f"the HF executor cannot realize a {c.role!r} component ({c.name})")
@@ -151,7 +174,7 @@ class HFExecutor:
         check_settings(settings)
         if model.dtype != DTYPES[settings["dtype"]]:
             raise ValueError(f"model is {model.dtype}, stack says {settings['dtype']}")
-        attn = model.config._attn_implementation.removeprefix("cmb_")
+        attn = model.config._attn_implementation
         if attn != settings["attn"]:
             raise ValueError(f"model attention is {attn!r}, stack says {settings['attn']!r}")
         if is_moe(model.config):
@@ -160,7 +183,7 @@ class HFExecutor:
             if model.config._experts_implementation != settings["experts"]:
                 raise ValueError(f"model experts implementation is {model.config._experts_implementation!r}, "
                                  f"stack says {settings['experts']!r}")
-        realize_components(model, components)
+        realize_components(model, components, settings)
         self.model = model
         self.settings = settings
         self.inventory = inventory
@@ -178,10 +201,13 @@ class HFExecutor:
             raise ValueError("step captures need the implementation's operator inventory")
         if len({p.id for p in prompts}) != len(prompts):
             raise ValueError("prompt ids must be unique")
+        if len({safe_key(p.id) for p in prompts}) != len(prompts):
+            raise ValueError("two prompt ids map to the same file key (safe_key replaces '/' with '__')")
         k = workload.top_k_saved
         top: dict[str, torch.Tensor] = {}
         probe: dict[str, torch.Tensor] = {}
         tokens: dict[str, list[int]] = {}
+        inputs: dict[str, list[int]] = {}
         (run_dir / "captures").mkdir(exist_ok=True)
         for n, p in enumerate(prompts):
             is_probe = n < capture.probe_prompts
@@ -189,12 +215,17 @@ class HFExecutor:
                 logits = self._score(p, is_probe and capture.steps != (), capture, run_dir)
             else:
                 logits, tokens[p.id] = self._generate(p, workload.max_new_tokens)
+            inputs[p.id] = list(p.input_ids) + (list(p.continuation) if workload.mode is Mode.SCORE else [])
             vals, idx = torch.topk(logits, k, dim=-1)
-            top[f"{safe_key(p.id)}/indices"] = idx.cpu()
-            top[f"{safe_key(p.id)}/values"] = vals.cpu()
+            key = safe_key(p.id)
+            top[f"{key}/indices"] = idx.cpu()
+            top[f"{key}/values"] = vals.cpu()
+            top[f"{key}/argmax"] = logits.argmax(-1).cpu()
+            top[f"{key}/top5"] = torch.topk(logits, 5, dim=-1).indices.cpu()
             if is_probe and capture.full_logits:
                 probe[safe_key(p.id)] = logits.cpu()
         save_file(top, str(run_dir / "top_k.safetensors"))
+        (run_dir / "inputs.json").write_text(json.dumps({"mode": workload.mode.value, "inputs": inputs}))
         probe_path = None
         if probe:
             probe_path = run_dir / "probe_logits.safetensors"

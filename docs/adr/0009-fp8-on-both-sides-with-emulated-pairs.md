@@ -10,7 +10,7 @@ A matched stack needs the same format on both sides, so FP8 is never AMD-only. M
 
 H200 native vs H200 emulated is run as a **calibration**, to show what the FP8 tensor-core path alone contributes on NVIDIA.
 
-Emulation uses the same pre-quantized checkpoint (weights and scales) and the same activation scaling rule, starting with W8A8 dynamic per-token. Scales are applied after the GEMM, so the emulated products of two E4M3 values are exact and the remaining difference is accumulation.
+Emulation uses the same pre-quantized checkpoint (weights and scales) and the same activation scaling rule, starting with W8A8 dynamic per-token. Scales are applied after the GEMM, so the emulated products of two E4M3 values are exact. The remaining difference is accumulation, plus the epilogue: the order and rounding of the scale multiplications and the cast may differ between the emulated path and the native `_scaled_mm` path.
 
 ## Consequences
 - The rule from Q14 that each target is compared with the reference of its own generation becomes the default rather than a hard rule. Every cross-generation pair is labelled with its result.

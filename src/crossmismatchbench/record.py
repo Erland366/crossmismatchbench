@@ -118,3 +118,27 @@ def read_record(path: Path) -> dict[str, Any]:
     if payload.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"{path}: schema_version {payload.get('schema_version')} != {SCHEMA_VERSION}")
     return payload
+
+
+def validate_pair(reference: Mapping[str, Any], target: Mapping[str, Any], kind: str,
+                  cross_generation: bool = False, purpose: str = "") -> list[str]:
+    """Check that two recorded runs may be compared as `kind` and return the labels to
+    report with every result. kind: "matched" (ADR 0006/0007/0009), "self_repeat"
+    (identical stacks: a noise floor) or "calibration" (same vendor)."""
+    from .stack import CalibrationPair, MatchedPair, stack_from_dict
+
+    rs, ts = stack_from_dict(reference["stack"]), stack_from_dict(target["stack"])
+    if kind == "matched":
+        labels = MatchedPair(rs, ts, cross_generation=cross_generation).labels()
+    elif kind == "calibration":
+        CalibrationPair(rs, ts, purpose)
+        labels = [f"calibration: {purpose}"]
+    elif kind == "self_repeat":
+        if reference["stack"] != target["stack"]:
+            raise ValueError("self_repeat needs identical stacks")
+        labels = ["self-repeat (noise floor)"]
+    else:
+        raise ValueError(f"unknown comparison kind {kind!r}")
+    if reference["model"] != target["model"] or reference["workload"] != target["workload"]:
+        raise ValueError("reference and target ran different models or workloads")
+    return labels

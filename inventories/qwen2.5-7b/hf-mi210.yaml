@@ -6,7 +6,8 @@ implementation: hf-transformers==5.13.0 attn=sdpa
 stack_device: MI210
 
 value_preserving: [view, _unsafe_view, t, transpose, slice, select, unsqueeze, squeeze, expand,
-                   clone, lift_fresh, scalar_tensor, permute, alias, detach, contiguous]
+                   clone, lift_fresh, scalar_tensor, permute, alias, detach, contiguous,
+                   "model:where"]
 
 entries:
   - impl_op: model.embed_tokens

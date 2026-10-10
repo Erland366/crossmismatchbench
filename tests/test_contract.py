@@ -70,7 +70,7 @@ def tenstorrent_like(sites, n_layers: int) -> OperatorInventory:
             InventoryEntry(f"{L}.rmsnorm_attn", (f"{L}.attn_norm",), True),
             InventoryEntry(f"{L}.wqkv", (f"{L}.attn.q", f"{L}.attn.k", f"{L}.attn.v"), True),
             InventoryEntry(f"{L}.rope_sdpa", (f"{L}.attn.rope", f"{L}.attn.sdpa"), True),
-            InventoryEntry(f"{L}.kv_cache_bfp8", (f"{L}.attn.rope",), True, kind=EntryKind.INTRODUCED),
+            InventoryEntry(f"{L}.kv_cache_bfp8", (f"{L}.attn.sdpa",), True, kind=EntryKind.INTRODUCED),
             InventoryEntry(f"{L}.wo", (f"{L}.attn.o",), True),
             InventoryEntry(f"{L}.add_attn", (f"{L}.attn_residual",), True),
             InventoryEntry(f"{L}.rmsnorm_mlp", (f"{L}.mlp_norm",), True),
@@ -139,3 +139,12 @@ def test_calibration_pair_is_same_vendor_only():
         CalibrationPair(h200, _stack(Vendor.AMD, "MI210", "gen-a"), purpose="x")
     with pytest.raises(MismatchedStackError, match="use CalibrationPair"):
         MatchedPair(h200, h200)
+
+
+def test_hidden_shared_step_is_rejected_not_merged_across_layers(tmp_path):
+    sites = small_site_list(tmp_path)
+    inv = load_inventory(HF_INV, 2)
+    hidden = replace(inv, entries=tuple(replace(e, capturable=False) if e.covers == ("rope_table",) else e
+                                        for e in inv.entries))
+    with pytest.raises(ValueError, match="not consecutive"):
+        compared_sites(sites, inv, hidden)

@@ -208,6 +208,15 @@ def compared_sites(sites: SiteList, reference: OperatorInventory, target: Operat
                 for c in outside:
                     changed |= union(s, c)
 
+    for block in _blocks(order, find).values():
+        positions = [order[s] for s in block]
+        if positions != list(range(positions[0], positions[0] + len(positions))):
+            raise ValueError(
+                f"steps {block[:4]}{'...' if len(block) > 4 else ''} would form one compared site that is not "
+                "consecutive: an uncapturable step feeds several separate steps (for example a rotary table "
+                "used by every layer). Make that step capturable on both sides."
+            )
+
     introduced: dict[str, list[str]] = {}
     for inv in (reference, target):
         for e in inv.entries:

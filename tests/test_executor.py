@@ -91,9 +91,24 @@ def test_components_are_realized_or_rejected():
         realize_components(model, [Component("attention_kernel", "flash", "2")])
     with pytest.raises(ValueError, match="transformers"):
         realize_components(model, [Component("model_impl", "hf", "0.0.1")])
+    with pytest.raises(ValueError, match="go together"):
+        realize_components(model, [Component("fp8_linear", "emulated", "1")])
+    with pytest.raises(ValueError, match="go together"):
+        realize_components(model, [], {"format": "fp8_w8a8"})
     realize_components(model, [Component("model_impl", "hf", transformers.__version__),
-                               Component("fp8_linear", "emulated", "1")])
+                               Component("fp8_linear", "emulated", "1")], {"format": "fp8_w8a8"})
     assert isinstance(model.model.layers[0].self_attn.q_proj, EmulatedFP8Linear)
+
+
+def test_unknown_settings_and_moe_fp8_are_rejected():
+    from crossmismatchbench.executor import check_settings, realize_components
+    from crossmismatchbench.stack import Component
+    from test_hf import tiny_olmoe
+
+    with pytest.raises(ValueError, match="no effect"):
+        check_settings({**SETTINGS, "kv_cache_dtype": "fp8"})
+    with pytest.raises(ValueError, match="MoE"):
+        realize_components(tiny_olmoe(), [Component("fp8_linear", "emulated", "1")], {"format": "fp8_w8a8"})
 
 
 @pytest.mark.skipif(not torch.version.hip or not torch.cuda.is_available(), reason="needs a ROCm GPU")

@@ -37,7 +37,7 @@ layer_entries:
 The rules the code enforces (`OperatorInventory.validate_against`):
 - **Exactly one owner per step.** Every step is covered by exactly one compute entry. A fused op covers several steps.
 - **Exposure.** `exposes` lists the covered steps whose outputs the op returns. By default these are the covered steps not consumed inside the op. A fused QKV exposes q, k and v. A fused rotary and attention exposes only the attention output.
-- **Introduced numeric ops.** An op only Tenstorrent runs that changes values, such as writing the KV cache in BFP8, is an entry with `kind: introduced` that covers exactly the one step it affects.
+- **Introduced numeric ops.** An op only Tenstorrent runs that changes values, such as writing the KV cache in BFP8, is an entry with `kind: introduced` that covers exactly one step: the step that *consumes* the altered value. A BFP8 KV-cache write attaches to `L{i}.attn.sdpa`, because attention reads the rounded k and v. It does not attach to the step that produced them.
 - **Uncapturable ops.** An op whose output cannot be read gets `capturable: false`. The comparison then merges that step into the next comparable one automatically.
 
 `match` and `capture` are free-form for Tenstorrent. Only your checker and
@@ -66,7 +66,10 @@ each step (shapes in the site list). That means untiling, unpadding, and
 undoing any Q/K permutation. Run every converted tensor through
 `adapter.check_value_preserving(source, result, what)`. It raises if the
 transform changed, rounded or invented any value, so a transform can only
-reshape, unpad or permute.
+reshape, unpad or permute. It compares values as a multiset, so it cannot catch a
+wrong permutation, such as heads in the wrong order. Add one positional test per
+transform: feed a tensor whose values encode their own coordinates and check that
+every value lands where the HF layout expects it.
 
 ## R3: the first comparison
 

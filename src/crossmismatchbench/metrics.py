@@ -4,7 +4,10 @@ Definitions follow the ICLR paper's appendix "Metric definitions"
 (docs/prior_work/iclr2027_source/sections/metric_definitions.tex) and its
 comparison code (~/erland/deadline_runs/compare.py): differences, softmax and
 KL in float64, top-K from the saved logits with torch.topk on CPU for both
-sides, K = 5. Per-case sums are kept so pooled values and case-level paired
+sides, K = 5. Where full logits are not saved, `topk_case_stats` uses each
+execution's own argmax and native top-5 call, as the ICLR text specifies.
+Router agreement uses the router's actual selections (ICLR text), not a
+re-ranking of its logits. Per-case sums are kept so pooled values and case-level paired
 bootstrap intervals can be computed afterwards.
 """
 
@@ -94,27 +97,30 @@ def logit_case_stats(zr: torch.Tensor, zt: torch.Tensor, k: int = TOP_K) -> dict
     return s
 
 
-def topk_case_stats(ir: torch.Tensor, it: torch.Tensor, k: int = TOP_K) -> dict[str, int]:
-    """Top-K counts from recorded top-K indices [positions, >=k], used where full
-    logits were not saved. Column 0 is the leading token."""
-    if ir.shape != it.shape or ir.shape[-1] < k:
-        raise ValueError(f"top-K index shapes differ or hold fewer than {k}: {tuple(ir.shape)} vs {tuple(it.shape)}")
-    ir, it = ir[:, :k], it[:, :k]
+def topk_case_stats(r_argmax: torch.Tensor, t_argmax: torch.Tensor, r_topk: torch.Tensor, t_topk: torch.Tensor,
+                    k: int = TOP_K) -> dict[str, int]:
+    """Top-K counts from each execution's own recorded argmax [positions] and top-K call
+    [positions, k] (the ICLR text: argmax for the leading token, the native top-K
+    operation for the ordered and set comparisons). Used where full logits were not saved."""
+    if r_argmax.shape != t_argmax.shape or r_topk.shape != t_topk.shape or r_topk.shape[-1] != k:
+        raise ValueError(f"recorded shapes differ or are not [positions, {k}]: "
+                         f"{tuple(r_topk.shape)} vs {tuple(t_topk.shape)}")
     return {
-        "positions": int(ir.shape[0]),
-        "top1": int((ir[:, 0] == it[:, 0]).sum()),
-        f"ord{k}": int((ir == it).all(-1).sum()),
-        f"set{k}": int((ir.sort(-1).values == it.sort(-1).values).all(-1).sum()),
+        "positions": int(r_argmax.shape[0]),
+        "top1": int((r_argmax == t_argmax).sum()),
+        f"ord{k}": int((r_topk == t_topk).all(-1).sum()),
+        f"set{k}": int((r_topk.sort(-1).values == t_topk.sort(-1).values).all(-1).sum()),
     }
 
 
-def router_case_stats(rr: torch.Tensor, rt: torch.Tensor, k_experts: int) -> dict[str, object]:
-    """Router agreement for one case: router logits [layers, positions, experts].
-    Selected experts are taken as torch.topk of the logits, as in the ICLR code."""
-    if rr.shape != rt.shape or rr.dim() != 3:
-        raise ValueError(f"router shapes differ or are not [layers, positions, experts]: {tuple(rr.shape)}")
-    er = torch.topk(rr.float(), k_experts, dim=-1).indices
-    et = torch.topk(rt.float(), k_experts, dim=-1).indices
+def router_case_stats(rr: torch.Tensor, rt: torch.Tensor, er: torch.Tensor, et: torch.Tensor) -> dict[str, object]:
+    """Router agreement for one case (ICLR appendix "Expert routing"): router logits
+    [layers, positions, experts] and the experts each router actually selected
+    [layers, positions, k], in its own order."""
+    if rr.shape != rt.shape or rr.dim() != 3 or er.shape != et.shape or er.shape[:2] != rr.shape[:2]:
+        raise ValueError(f"router shapes do not line up: logits {tuple(rr.shape)}/{tuple(rt.shape)}, "
+                         f"selections {tuple(er.shape)}/{tuple(et.shape)}")
+    k_experts = er.shape[-1]
     same_set = (er.sort(-1).values == et.sort(-1).values).all(-1)
     same_ord = (er == et).all(-1)
     a, b = rr.double(), rt.double()
@@ -122,6 +128,8 @@ def router_case_stats(rr: torch.Tensor, rt: torch.Tensor, k_experts: int) -> dic
     probs = sr.exp().sort(-1, descending=True).values
     gap = probs[..., k_experts - 1] - probs[..., k_experts]
     return {
+        "router_layers": int(rr.shape[0]),
+        "router_positions": int(rr.shape[1]),
         "router_slots": int(same_set.numel()),
         "router_set_equal": int(same_set.sum()),
         "router_ord_equal": int(same_ord.sum()),
@@ -144,10 +152,15 @@ def rollout_stats(ref: Sequence[int], tgt: Sequence[int]) -> dict[str, object]:
 
 
 def site_value_stats(ref: torch.Tensor, tgt: torch.Tensor) -> dict[str, float | int | None]:
-    """Bitwise and value families for one tensor at an internal level (L2/L3)."""
+    """Bitwise and value families for one tensor at an internal level (L2/L3). Integer
+    tensors (selected experts) are compared by exact equality only."""
     if ref.shape != tgt.shape:
         raise ValueError(f"site tensors differ in shape: {tuple(ref.shape)} vs {tuple(tgt.shape)}")
     n = ref.numel()
+    if not ref.dtype.is_floating_point:
+        if ref.dtype != tgt.dtype:
+            raise ValueError(f"integer site dtypes differ: {ref.dtype} vs {tgt.dtype}")
+        return {"elements": n, "equal_bits": int((ref == tgt).sum()), "sq_err": None, "max_abs": None}
     eq = None
     if ref.dtype == tgt.dtype and ref.dtype.is_floating_point:
         bits = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[ref.element_size()]
@@ -202,7 +215,7 @@ def summarize(
     def S(key: str) -> np.ndarray:
         return np.array([per_case[n][key] for n in names], dtype=float)
 
-    P = S("positions")
+    P = S("positions") if "positions" in per_case[names[0]] else S("router_positions")
     res: dict[str, object] = {"cases": len(names), "positions": int(P.sum())}
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, len(names), size=(boot, len(names)))
@@ -221,13 +234,15 @@ def summarize(
             res["equal_bits_frac"] = float(S("equal_bits").sum() / (P.sum() * V))
             res["all_bits_equal"] = bool(S("equal_bits").sum() == P.sum() * V)
     for key in ("top1", f"ord{k}", f"set{k}"):
-        res[key] = int(S(key).sum())
-        res[key + "_frac"] = float(S(key).sum() / P.sum())
+        if key in per_case[names[0]]:
+            res[key] = int(S(key).sum())
+            res[key + "_frac"] = float(S(key).sum() / P.sum())
     if "router_slots" in per_case[names[0]]:
         slots = S("router_slots").sum()
         res["router_set_equal_frac"] = float(S("router_set_equal").sum() / slots)
         res["router_ord_equal_frac"] = float(S("router_ord_equal").sum() / slots)
-        res["router_positions_all_layers_equal_frac"] = float(S("router_positions_all_layers_equal").sum() / P.sum())
+        res["router_positions_all_layers_equal_frac"] = float(
+            S("router_positions_all_layers_equal").sum() / S("router_positions").sum())
         res["router_logit_mse"] = float(S("router_logit_sq_err").sum() / S("router_logit_count").sum())
         res["router_kl"] = float(S("router_kl").sum() / slots)
         res["router_gap_mean"] = float(S("router_gap_sum").sum() / slots)

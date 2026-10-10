@@ -43,11 +43,13 @@ def test_one_ulp_swap_of_top_two_changes_top1_not_set():
     assert s["equal_bits"] == 8
 
 
-def test_topk_counts_from_recorded_indices():
-    ir = torch.tensor([[1, 2, 3, 4, 5, 9], [1, 2, 3, 4, 5, 9]])
-    it = torch.tensor([[1, 2, 3, 5, 4, 0], [2, 1, 3, 4, 5, 0]])
-    s = topk_case_stats(ir, it)
+def test_topk_counts_from_recorded_argmax_and_top5():
+    ir = torch.tensor([[1, 2, 3, 4, 5], [1, 2, 3, 4, 5]])
+    it = torch.tensor([[1, 2, 3, 5, 4], [2, 1, 3, 4, 5]])
+    s = topk_case_stats(ir[:, 0], it[:, 0], ir, it)
     assert s == {"positions": 2, "top1": 1, "ord5": 0, "set5": 2}
+    # the leading token comes from argmax, not from column 0 of the top-K call
+    assert topk_case_stats(torch.tensor([7, 7]), torch.tensor([7, 7]), ir, it)["top1"] == 2
 
 
 def test_rollout_first_divergence():
@@ -56,11 +58,12 @@ def test_rollout_first_divergence():
     assert not rollout_stats([1, 2], [1, 2, 3])["equal"]
 
 
-def test_router_stats_and_gap():
+def test_router_stats_use_actual_selections_and_gap():
     rr = torch.tensor([[[3.0, 2.0, 1.0, 0.0]]])
     rt = torch.tensor([[[2.0, 3.0, 1.0, 0.0]]])
-    s = router_case_stats(rr, rt, k_experts=2)
+    s = router_case_stats(rr, rt, torch.tensor([[[0, 1]]]), torch.tensor([[[1, 0]]]))
     assert s["router_set_equal"] == 1 and s["router_ord_equal"] == 0
+    assert s["router_positions"] == 1 and s["router_positions_all_layers_equal"] == 0
     p = torch.softmax(rr.double(), -1).sort(-1, descending=True).values
     assert math.isclose(s["router_gap_min"], float(p[0, 0, 1] - p[0, 0, 2]), rel_tol=1e-12)
 
@@ -86,6 +89,9 @@ def test_site_values_and_fragility():
     a = torch.randn(3, 4, dtype=torch.bfloat16)
     s = site_value_stats(a, a)
     assert s["equal_bits"] == 12 and s["max_abs"] == 0
+    e = torch.tensor([[3, 5], [1, 2]])
+    assert site_value_stats(e, torch.tensor([[3, 5], [2, 1]])) == {"elements": 4, "equal_bits": 2, "sq_err": None,
+                                                                    "max_abs": None}
     z = torch.tensor([[2.0, 1.0, 0.0]])
     assert float(fragility(z, 0.5)[0]) == 2.0
     with pytest.raises(ValueError):
