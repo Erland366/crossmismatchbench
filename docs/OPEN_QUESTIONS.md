@@ -63,6 +63,7 @@ Working list only; resolved answers move into CONTEXT.md (terms) or docs/adr/ (d
 | Q58 | Safety set and refusal judge | Candidates with pinned revisions in docs/WORKLOADS.md | OPEN (raised 2026-10-11 during E9) |
 | Q59 | Prompt format: chat template, answer extraction, questions per dataset, training-track corpus | See docs/WORKLOADS.md | OPEN (raised 2026-10-11 during E9) |
 | Q60 | MoE experts implementation on both sides (HF `eager` loop, `batched_mm`, `grouped_mm`) | Not decided by agent. Executor requires `experts` for MoE models. Fact: transformers 5.13.0 defaults to `grouped_mm`, and the ICLR scripts never set it, so the ICLR OLMoE runs most likely used `grouped_mm` (not verified from their records) | OPEN (raised 2026-10-11 during E8) |
+| Q61 | Which pre-quantized FP8 checkpoint supplies the shared weights and weight scales (ADR 0009) | Not decided by agent. `fp8.py` takes FP8 weights plus per-channel or per-tensor scales; `from_linear` quantizes BF16 weights per channel for tests | OPEN (raised 2026-10-11 during E10) |
 
 ## Notes from reading DriftBench
 - PRI = XGBoost on 19 one-hot identity columns + 36 pairwise interactions + 1 undescribed derived feature; target = flip rate vs H100/FP16/vLLM over 420 (config, workload) rows.

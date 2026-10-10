@@ -29,7 +29,7 @@ Changing any part of the contract needs both people to agree.
 | E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
 | E8 more models | OLMoE site list and inventory done (checked with real weights under `eager` and `grouped_mm` experts). Qwen2.5-7B done but checked on a tiny config only (weights not local) | `sites/`, `inventories/` |
 | E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH variant, safety set and prompt format open (Q57-Q59) | `docs/WORKLOADS.md` |
-| E10 FP8 | Not started | |
+| E10 FP8 | Emulated and native W8A8 linears written and unit-tested (scales after the GEMM; native raises on MI210). No FP8 run made; checkpoint choice open (Q61) | `fp8.py` |
 | E11 L0 probes | Earlier MFMA probe wrapped as an L0 probe; reproduces the August MI210 capture bit for bit (20/20 cases). Gap: hipBLASLt uses MI16x16x1 for most Llama GEMMs, but the probe only tests 32x32x8. Paper figures not verified (arXiv blocked by the cluster proxy) | `probes/legacy_mma.py`, `scripts/reproduce_l0_capture.py` |
 | E12 AMD swaps | Not started | |
 | E13 citation | Blocked: arXiv blocked by the proxy; only snippet-level candidates (Mind the Gap uses NVIDIA as the reference) | |
