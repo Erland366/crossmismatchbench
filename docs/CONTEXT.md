@@ -69,6 +69,14 @@ L0 and L1 explain local mismatch at L2; claims about mismatch are made at L2 and
 - **Metric families**: the five output-level families computed from L4 and generation.
 - **L5 Workload**: the inference or training run whose outputs the metric families are computed on, such as serving answers or distillation.
 
+**Score mode**:
+Running a model teacher-forced on fixed text, the prompt followed by a fixed continuation such as the reference's generated tokens, so both sides compute logits on exactly the same token ids. The logit, top-K and same-greedy-token families and all step captures are measured in score mode.
+_Avoid_: prefill mode, evaluation mode
+
+**Generate mode**:
+Greedy decoding where each side follows its own continuation; only token agreement (complete-sequence equality) and task accuracy are measured on it, because once the continuations diverge the two sides no longer see the same inputs.
+_Avoid_: comparing logits from generate mode
+
 **Local mismatch**:
 Mismatch a component produces when it is given exactly the reference's inputs; measured by replaying reference inputs into the target component.
 
