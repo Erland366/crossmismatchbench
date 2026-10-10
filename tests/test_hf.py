@@ -161,3 +161,13 @@ def test_qwen2_inventory_complete_and_replay_exact(tmp_path):
     _, local = _replay_case(model, dict(ref_caps), ids, sites, inv)
     for s in sites.ids():
         assert torch.equal(local[s], ref_caps[s]), s
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_profile_kernels_attributes_every_entry():
+    from crossmismatchbench.hf import profile_kernels
+
+    inv = load_inventory(HF_INV, 2)
+    model = tiny_llama("eager").to("cuda:0")
+    kernels = profile_kernels(model, inv, torch.randint(0, 97, (1, 7), device="cuda:0"))
+    assert {e.impl_op for e in inv.entries} <= set(kernels)

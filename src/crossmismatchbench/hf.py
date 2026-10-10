@@ -395,3 +395,78 @@ def replay_local(
             else:
                 raise ValueError(f"{s}: no replay rule for a {step.op.value} step with inputs {step.inputs}")
     return out
+
+
+def profile_kernels(model: torch.nn.Module, inventory: OperatorInventory, input_ids: torch.Tensor) -> dict[str, list[str]]:
+    """GPU kernel names launched by each inventory entry in one score-mode forward.
+
+    Module scopes are marked with profiler ranges; each ATen op that launched
+    kernels is attributed to its innermost scope and then to the inventory entry
+    whose match rule covers it. Kernels from ops no entry owns are reported under
+    "<unattributed>" rather than dropped."""
+    from torch.autograd.profiler import record_function
+    from torch.profiler import ProfilerActivity, profile
+
+    install_attention_wrapper(model)
+    tracker = ScopeTracker(model)
+    ranges: list[Any] = []
+    names = set(tracker.names.values()) | {f"{n}.{ATTENTION_SCOPE}" for n in tracker.names.values()}
+    orig_push, orig_pop = tracker.push, tracker.pop
+
+    def enter(name: str) -> None:
+        r = record_function(f"cmb::{name}")
+        r.__enter__()
+        ranges.append(r)
+
+    def leave() -> None:
+        ranges.pop().__exit__(None, None, None)
+
+    # profiler ranges follow the tracker's own stack
+    tracker._handles.extend(
+        h for mod, name in tracker.names.items()
+        for h in (mod.register_forward_pre_hook(lambda m, a, n=name: enter(n)),
+                  mod.register_forward_hook(lambda m, a, o: leave()))
+    )
+    tracker.push = lambda name: (orig_push(name), enter(name))[0]  # type: ignore[method-assign]
+    tracker.pop = lambda: (leave(), orig_pop())[1]  # type: ignore[method-assign]
+    _ACTIVE["tracker"] = tracker
+    try:
+        with torch.no_grad(), profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+            model(input_ids=input_ids, use_cache=False)
+            torch.cuda.synchronize()
+    finally:
+        _ACTIVE["tracker"] = None
+        tracker.remove()
+
+    by_scope: dict[str, list[tuple[InventoryEntry, dict[str, Any]]]] = collections.defaultdict(list)
+    for e in inventory.entries:
+        for r in _rules(e):
+            by_scope[r["scope"]].append((e, r))
+    out: dict[str, set[str]] = collections.defaultdict(set)
+    seen: collections.Counter = collections.Counter()
+    for ev in sorted(prof.events(), key=lambda e: e.time_range.start):
+        if not ev.name.startswith("aten::"):
+            continue
+        p, scope = ev.cpu_parent, ""
+        while p is not None:
+            if p.name.startswith("cmb::") and p.name[5:] in names:
+                scope = p.name[5:]
+                break
+            p = p.cpu_parent
+        # count only ops called directly from the scope, as the dispatch-mode trace does
+        if ev.cpu_parent is not p:
+            if not ev.kernels:
+                continue
+        op = ev.name.removeprefix("aten::")
+        occ = seen[(id(p), op)] if ev.cpu_parent is p else None
+        if ev.cpu_parent is p:
+            seen[(id(p), op)] += 1
+        if not ev.kernels:
+            continue
+        cands = [e for e, r in by_scope.get(scope, ())
+                 if (r["ops"] == "*" or op in r["ops"]) and (occ is None or r.get("occurrence", occ) == occ)]
+        explicit = [e for e, r in by_scope.get(scope, ()) if e in cands and r["ops"] != "*"]
+        cands = explicit or cands
+        owner = cands[0].impl_op if len({c.impl_op for c in cands}) == 1 else "<unattributed>"
+        out[owner].update(k.name for k in ev.kernels)
+    return {k: sorted(v) for k, v in sorted(out.items())}

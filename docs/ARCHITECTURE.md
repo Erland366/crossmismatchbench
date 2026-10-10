@@ -29,6 +29,7 @@ Scripts (each prints its usage in its docstring):
 | `scripts/run_workload.py` | Run one workload on one stack and write its `RunRecord` |
 | `scripts/compare_runs.py` | Compare two runs (matched, self-repeat or calibration) and write a `ComparisonRecord` |
 | `scripts/replay_local.py` | Replay a reference run's captured inputs on the target: local vs accumulated mismatch per site |
+| `scripts/profile_kernels.py` | List the GPU kernels each inventory entry launches (`inventories/<model>/<impl>-<device>.kernels.json`) |
 | `scripts/reproduce_l0_capture.py` | Re-run an earlier inline-assembly L0 capture and check every output hash |
 
 `reproduce_l0_capture.py` runs with the earlier project's environment (torch
