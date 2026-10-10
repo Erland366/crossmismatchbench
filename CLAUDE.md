@@ -22,7 +22,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/prior_work/driftbench_mlsys2026.pdf` | DriftBench (Vitale, MLSys 2026), the closest benchmark |
 | `docs/rebuttal_reserve.md` | Results and plans kept for the ICLR rebuttal (not for this project) |
 
-Tests: `uv venv .venv && uv pip install -p .venv/bin/python -e '.[dev]'`, then `.venv/bin/python -m pytest`.
+Tests: `uv venv .venv && uv pip install -p .venv/bin/python -e '.[dev]'`, then `.venv/bin/python -m pytest` (fast suite) and `.venv/bin/python -m pytest -m slow` (end-to-end script tests, about 2 minutes).
 
 ## Decisions so far (details in `docs/adr/`)
 

@@ -17,3 +17,5 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
+markers = ["slow: end-to-end script tests (run with -m slow)"]
+addopts = "-m 'not slow'"
