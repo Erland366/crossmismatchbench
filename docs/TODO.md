@@ -25,7 +25,7 @@ Changing any part of the contract needs both people to agree.
 | E3 metric families | Done, following the ICLR formulas and code. A parity check against ICLR numbers is blocked: the AMD-side OLMoE logits are no longer in `deadline_runs` | `metrics.py` |
 | E4 executor | Done: score and generate modes, step capture; MI210 self-repeat bit-identical on real Llama | `executor.py`, `scripts/run_workload.py` |
 | E5 pilot | **Card drafted, needs approval**, blocked on Q54, Q55, Q56, Q59 | `docs/pilots/E5-llama-a100-mi210.md` |
-| E6 replay and drill-down | Code done; same-device replay reproduces all 452 steps bit for bit on real Llama. Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
+| E6 replay and drill-down | Code done; same-device replay reproduces every step bit for bit on real Llama (452 sites) and OLMoE (260 sites, router agreement included). Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
 | E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
 | E8 more models | OLMoE site list and inventory done (checked with real weights under `eager` and `grouped_mm` experts). Qwen2.5-7B done but checked on a tiny config only (weights not local) | `sites/`, `inventories/` |
 | E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH variant, safety set and prompt format open (Q57-Q59) | `docs/WORKLOADS.md` |

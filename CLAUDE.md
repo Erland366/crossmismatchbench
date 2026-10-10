@@ -12,6 +12,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
 | `docs/pilots/` | Pilot cards awaiting approval (E5) |
 | `docs/WORKLOADS.md` | Pinned dataset revisions and the open workload choices (Q57-Q59) |
+| `docs/WORKLOG.md` | What each work session did, bugs found, observations (read first after an unattended session) |
 | `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
 | `docs/CONTEXT.md` | Glossary. Use these terms; the `_Avoid_` lines list words not to use |
 | `docs/adr/` | Decision records 0001-0010, with the reasoning behind each decision |
