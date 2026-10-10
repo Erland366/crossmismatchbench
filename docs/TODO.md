@@ -31,7 +31,7 @@ Changing any part of the contract needs both people to agree.
 | E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH variant, safety set and prompt format open (Q57-Q59) | `docs/WORKLOADS.md` |
 | E10 FP8 | Emulated and native W8A8 linears written and unit-tested (scales after the GEMM; native raises on MI210). No FP8 run made; checkpoint choice open (Q61) | `fp8.py` |
 | E11 L0 probes | Earlier MFMA probe wrapped as an L0 probe; reproduces the August MI210 capture bit for bit (20/20 cases). Gap: hipBLASLt uses MI16x16x1 for most Llama GEMMs, but the probe only tests 32x32x8. Paper figures not verified (arXiv blocked by the cluster proxy) | `probes/legacy_mma.py`, `scripts/reproduce_l0_capture.py` |
-| E12 AMD swaps | Not started | |
+| E12 AMD swaps | Groundwork: the executor realizes `gemm` (hipBLASLt or rocBLAS) and `fp8_linear` components and rejects unknown ones. No swap path run yet | `executor.realize_components` |
 | E13 citation | Blocked: arXiv blocked by the proxy; only snippet-level candidates (Mind the Gap uses NVIDIA as the reference) | |
 | R2 for Ryaas | Unblocked once S1 signs off; guide written | `docs/TENSTORRENT_GUIDE.md` |
 
