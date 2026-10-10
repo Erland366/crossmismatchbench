@@ -16,6 +16,7 @@ Artifacts written to the run directory:
     tokens.json               generate mode: generated tokens per prompt
     probe_logits.safetensors  full logits [positions, vocab] for the probe prompts
     captures/<prompt>.safetensors  step outputs for the probe prompts (score mode only)
+    captures/<prompt>.ids.json     the token ids those captures were made with
 """
 
 from __future__ import annotations
@@ -166,6 +167,7 @@ class HFExecutor:
                 logits = self.model(input_ids=ids, use_cache=False).logits[0]
             save_file({k: v.contiguous().cpu() for k, v in got.items()},
                       str(run_dir / "captures" / f"{safe_key(p.id)}.safetensors"))
+            (run_dir / "captures" / f"{safe_key(p.id)}.ids.json").write_text(json.dumps(ids[0].tolist()))
         else:
             logits = self.model(input_ids=ids, use_cache=False).logits[0]
         return logits[start: start + len(p.continuation)]
