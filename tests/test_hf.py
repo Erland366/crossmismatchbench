@@ -190,3 +190,31 @@ def test_attention_wrapper_never_changes_outputs(make):
         with capture_steps(model, inv):
             captured = model(input_ids=ids, use_cache=False).logits
     assert torch.equal(plain, wrapped) and torch.equal(plain, captured)
+
+
+@pytest.mark.parametrize("make", ["llama-eager", "llama-sdpa", "olmoe"])
+def test_tier1_agrees_with_full_model_replay(tmp_path, make):
+    """ADR 0005: the operator harness gives the same local outputs as the full-model replay."""
+    import yaml
+
+    from crossmismatchbench.sites import EXTERNAL_INPUTS, load_site_list
+    from crossmismatchbench.tier1 import Tier1Harness
+
+    sites_file, inv_file, model = {
+        "llama-eager": (ROOT / "sites" / "llama-3.1-8b.yaml", HF_INV, tiny_llama("eager")),
+        "llama-sdpa": (ROOT / "sites" / "llama-3.1-8b.yaml", HF_INV, tiny_llama("sdpa")),
+        "olmoe": (OLMOE_SITES, OLMOE_INV, tiny_olmoe()),
+    }[make]
+    raw = yaml.safe_load(sites_file.read_text())
+    raw["n_layers"] = 2
+    (tmp_path / "s.yaml").write_text(yaml.safe_dump(raw))
+    sites, inv = load_site_list(tmp_path / "s.yaml"), load_inventory(inv_file, 2)
+    ids = torch.randint(0, 97, (1, 7))
+    with torch.no_grad(), capture_steps(model, inv) as ref_caps:
+        model(input_ids=ids, use_cache=False)
+    ref_caps = dict(ref_caps)
+    steps = [s.id for s in sites.steps if not set(s.inputs) & EXTERNAL_INPUTS]
+    with torch.no_grad():
+        local = Tier1Harness(model, inv, sites, "cpu").replay(steps, ref_caps)
+    for s in steps:
+        assert torch.equal(local[s], ref_caps[s]), s

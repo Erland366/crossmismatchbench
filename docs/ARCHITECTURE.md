@@ -11,6 +11,7 @@ GPU is a `Protocol` with no implementation yet.
 | Decompose: site list | `sites.py`, `sites/<model>.yaml` | `SiteList`, `Step`, `OperatorKind`, `load_site_list` |
 | Decompose: inventory | `inventory.py`, `inventories/<model>/<impl>-<device>.yaml` | `OperatorInventory`, `InventoryEntry`, `compared_sites`, `CheckReport`, `InventoryChecker` |
 | Implementation adapter | `adapter.py` | `ImplementationAdapter` protocol, `check_value_preserving` |
+| Tier 1 operator harness (ADR 0005) | `tier1.py` | `Tier1Harness`: recorded inputs into single operators on the device, without running the model; same replay rules as tier 2 |
 | HF implementation | `hf.py` | scope tracking, `trace_aten`, `HFInventoryChecker`, `capture_steps` |
 | L0 probe | `probe.py`, `probes/legacy_mma.py` | `L0Features`, `L0Case`, `L0Probe` protocol; `LegacyMMAProbe` wraps the earlier inline-assembly MMA/MFMA kernels |
 | Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007/0009), `CalibrationPair` |
@@ -30,6 +31,7 @@ Scripts (each prints its usage in its docstring):
 | `scripts/run_workload.py` | Run one workload on one stack and write its `RunRecord` |
 | `scripts/compare_runs.py` | Compare two runs (matched, self-repeat or calibration) and write a `ComparisonRecord`. Generate runs: token agreement only. Score runs (same token ids, checked): recorded top-K, logit families on probe prompts, router agreement, site drill-down |
 | `scripts/replay_local.py` | Replay a reference run's captured inputs on the target stack rebuilt from the target run's record: local vs accumulated mismatch per site |
+| `scripts/tier1_replay.py` | Tier 1: replay recorded reference inputs into every operator of the target stack, without a forward |
 | `scripts/profile_kernels.py` | List the GPU kernels each inventory entry launches (`inventories/<model>/<impl>-<device>.kernels.json`) |
 | `scripts/reproduce_l0_capture.py` | Re-run an earlier inline-assembly L0 capture and check every output hash |
 

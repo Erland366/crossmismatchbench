@@ -26,6 +26,7 @@ Changing any part of the contract needs both people to agree.
 | E4 executor | Done: score and generate modes, step capture; MI210 self-repeat bit-identical on real Llama | `executor.py`, `scripts/run_workload.py` |
 | E5 pilot | **Card drafted, needs approval**, blocked on Q54, Q55, Q56, Q59 | `docs/pilots/E5-llama-a100-mi210.md` |
 | E6 replay and drill-down | Code done; same-device replay reproduces every step bit for bit on real Llama (452 sites) and OLMoE (260 sites, router agreement included). Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
+| Tier 1 harness (ADR 0005) | Done: real Llama (450 steps, 8 s) and OLMoE (258 steps) replayed from recorded inputs without a forward, bit-identical to tier 2 on the same device | `tier1.py`, `scripts/tier1_replay.py` |
 | E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
 | E8 more models | OLMoE site list and inventory done (checked with real weights under `eager` and `grouped_mm` experts). Qwen2.5-7B done but checked on a tiny config only (weights not local) | `sites/`, `inventories/` |
 | E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH variant, safety set and prompt format open (Q57-Q59) | `docs/WORKLOADS.md` |

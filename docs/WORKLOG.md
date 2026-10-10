@@ -18,6 +18,7 @@ choices. All commits are on `master` (no remote).
 - **Executor (E4):** score and generate modes and step capture. It realizes stack components and rejects unknown ones: model_impl, the GEMM library (hipBLASLt or rocBLAS), and FP8.
 - **Replay and drill-down (E6), scripts:** run, compare, replay, profile, check.
 - **FP8 W8A8 (E10):** emulated and native linears, unit-tested, never run on a model.
+- **Tier 1 operator harness (ADR 0005):** it replays recorded inputs into single operators without a forward, in about 8 s for all 450 Llama steps. It agrees bit for bit with the tier-2 replay.
 - **L0 (E11):** the earlier MFMA probe is wrapped as an L0 probe. It reproduces the August MI210 capture bit for bit (20 of 20 cases).
 - **Docs:**
   - `docs/TENSTORRENT_GUIDE.md`, the hand-off guide for Ryaas;

@@ -330,20 +330,26 @@ def replay_local(
     reference: dict[str, torch.Tensor],
     captured: dict[str, torch.Tensor],
     steps: list[str],
+    device: torch.device | str | None = None,
+    attention_calls: dict[str, "AttentionCall"] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Local outputs: each step recomputed on this model from the reference's tensors
-    for its inputs (CONTEXT.md "Replay"). Call inside the `capture_steps` block that
-    produced `captured`, after the forward, so attention calls can be repeated with
-    the same mask. Steps whose inputs are external (tokens, positions) get the same
-    inputs on both sides, so their local output is the captured one."""
+    for its inputs (CONTEXT.md "Replay").
+
+    Tier 2: call inside the `capture_steps` block that produced `captured`, after the
+    forward, so attention calls are repeated with the same mask. Tier 1 (`tier1.py`)
+    passes `attention_calls` built without a forward and the device its modules sit
+    on. Steps whose inputs are external (tokens, positions) get the same inputs on
+    both sides, so their local output is the captured one; without a capture they
+    raise."""
     import sys
 
     from .sites import EXTERNAL_INPUTS, OperatorKind
 
     modules = dict(model.named_modules())
-    calls = captured_calls.get(id(captured), {})
+    calls = attention_calls if attention_calls is not None else captured_calls.get(id(captured), {})
     rules = {st: rule for st, rule, _ in step_capture_rules(inventory)}
-    device = next(model.parameters()).device
+    device = torch.device(device) if device is not None else next(model.parameters()).device
     out: dict[str, torch.Tensor] = {}
 
     def ref(step_id: str) -> torch.Tensor:
@@ -359,6 +365,9 @@ def replay_local(
             rule = rules[s]
             mod = modules[rule["module"]]
             if set(step.inputs) & EXTERNAL_INPUTS:
+                if s not in captured:
+                    raise ValueError(f"{s} is fed by {sorted(set(step.inputs) & EXTERNAL_INPUTS)}; "
+                                     "it can only be compared from a full forward (tier 2)")
                 out[s] = captured[s]
             elif step.op is OperatorKind.RESIDUAL:
                 a, b = step.inputs
