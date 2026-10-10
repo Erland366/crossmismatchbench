@@ -12,7 +12,7 @@ GPU is a `Protocol` with no implementation yet.
 | Decompose: inventory | `inventory.py`, `inventories/<model>/<impl>-<device>.yaml` | `OperatorInventory`, `InventoryEntry`, `compared_sites`, `CheckReport`, `InventoryChecker` |
 | Implementation adapter | `adapter.py` | `ImplementationAdapter` protocol, `check_value_preserving` |
 | HF implementation | `hf.py` | scope tracking, `trace_aten`, `HFInventoryChecker`, `capture_steps` |
-| L0 probe | `probe.py` | `L0Features`, `L0Case`, `L0Probe` protocol |
+| L0 probe | `probe.py`, `probes/legacy_mma.py` | `L0Features`, `L0Case`, `L0Probe` protocol; `LegacyMMAProbe` wraps the earlier inline-assembly MMA/MFMA kernels |
 | Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007/0009), `CalibrationPair` |
 | Run the workload | `workload.py`, `executor.py` | `Workload`, `InputSet`, `Capture`, `Executor` protocol, `Outputs`; `HFExecutor` (score and generate modes, step captures), `PromptInput`, `environment()` |
 | Measure | `metrics.py` | the ICLR definitions: `logit_case_stats`, `topk_case_stats`, `router_case_stats`, `rollout_stats`, `task_stats`, `site_value_stats`, `fragility`, `summarize` (paired bootstrap), `family_results` |
@@ -20,8 +20,19 @@ GPU is a `Protocol` with no implementation yet.
 | Swap | `swap.py` | `Swap` (target side: components; both sides: settings), `SwapPath`, `apply` |
 | Record | `record.py` | `RunRecord`, `ComparisonRecord`, `ReferencePack`, `write_record` (refuses to overwrite) |
 
-Scripts: `scripts/check_inventory.py` traces one real forward and checks an HF
-inventory is complete (exit code 1 otherwise).
+Scripts (each prints its usage in its docstring):
+
+| Script | What it does |
+|---|---|
+| `scripts/check_inventory.py` | Trace one real forward; exit 1 if an HF inventory is incomplete |
+| `scripts/run_workload.py` | Run one workload on one stack and write its `RunRecord` |
+| `scripts/compare_runs.py` | Compare two runs (matched, self-repeat or calibration) and write a `ComparisonRecord` |
+| `scripts/replay_local.py` | Replay a reference run's captured inputs on the target: local vs accumulated mismatch per site |
+| `scripts/reproduce_l0_capture.py` | Re-run an earlier inline-assembly L0 capture and check every output hash |
+
+`reproduce_l0_capture.py` runs with the earlier project's environment (torch
+2.11 / ROCm 7.0 / triton 3.6), because its kernels do not compile under this
+project's triton 3.3: `PYTHONPATH=src <legacy>/.venv/bin/python scripts/reproduce_l0_capture.py ...`.
 
 ## Decomposition (ADR 0010)
 
