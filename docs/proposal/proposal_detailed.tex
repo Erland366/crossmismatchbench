@@ -1,0 +1,269 @@
+\documentclass{article}
+
+\usepackage{graphicx} % Required for inserting images
+\usepackage{natbib}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,decorations.pathreplacing}
+\usepackage[hidelinks]{hyperref}
+
+\title{[Proposal] CrossMismatchBench}
+\author{Erland Hilman Fuadi}
+\date{September 2026}
+
+\input{commands}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+\decisiontodo{Who's the audience? AMD and NVIDIA itself or Industry? Both are the same direction. But if AMD and NVIDIA, we have to make sure every stack is the same. Whereas if it's industry, we should allow different stack as long as it's minimize the scores. I think it came down whether this is benchmark or tool}
+Large language models (LLMs) are increasingly developed and deployed across heterogeneous hardware and software environments~\citep{chen2025mindvl}. Different execution stacks implement floating-point arithmetic differently, producing different outputs across GPU vendors even when the model weights and inputs are unchanged, which we call cross-vendor mismatch~\citep{li2024fttnfeaturetargetedtestingnumerical,zahid2024testinggpunumericsfinding}. In our measurements, fewer than one in ten output logits of an 8B model are bit-identical between an NVIDIA and an AMD GPU. This matters when a model developed on one vendor is used on another, since its output values determine the probabilities and choices used in later computation. These differences raise questions about the reliability and reproducibility of LLMs across execution environments~\citep{chauvin2026logprobabilitytrackingllm,yuan2025understandingmitigatingnumericalsources}, and assessing them requires examining both the generated answers and the numerical values that produce them.
+
+In this proposal, we propose a comprehensive benchmark and tool that starts from a model's answers and traces a cross-vendor change down to the matrix instructions that caused it. We used NVIDIA as the reference by definition due to standard in industry. It extends our ICLR with more comprehensive baseline to implement a reusable test that kernel developers and deployment teams can run. Besides that, the benchmark can also serve as drifting measurement for kernel developers or deployment teams to use during hardware changing, making it a reliable tool and standard industry to use.
+
+\section{Motivation}
+No existing benchmark connects a cross-vendor numerical difference at multiple layers from instruction level to what changes in a model's answer. These days, more and more variant of processor are being invented other than NVIDIA. Those examples are AMD, Tenstorrent, Cerebras, XPU, etc. We want to provide more comprehensive benchmark and reusable test similar to~\citet{vitaledriftbench2026}. Therefore, work like~\citet{2026fuadisamemodeldifferentoutput} or~\citet{chen2025mindvl} can validate their method or model before deploying it to customer using the tools.
+
+% We start with AMD, the most widely deployed alternative to NVIDIA for LLM serving and training, and use Apple Metal to show that the tool ports to a third vendor. Two gaps in prior work shape the design.
+% \begin{itemize}
+%     \item \textbf{DriftBench measures only the top of the stack.} \citet{vitaledriftbench2026} reports task-level flip rates across 105 serving configurations. Its predictor is gradient boosting over one-hot configuration labels, so a GPU, framework or model absent from training contributes an all-zero column and cannot be predicted. Its explanation of causes rests on simulated FP8 and a profiler run on 10 prompts.
+%     \item \textbf{Our ICLR paper is a study, not a reusable test.} \citet{2026fuadisamemodeldifferentoutput} traces one pair (A100 and MI210) from accumulation inside matrix instructions to routing, rollouts and a distilled student. It does not let a kernel developer check a new or ported kernel, and it does not attribute a cross-vendor difference to the component that caused it.
+% \end{itemize}
+
+\decisiontodo{BRING UP QUANTIZATION AND KV CACHE AS WELL (eg. the normal workflow for KV cache is FP8 quantized}
+
+\section{Related Work and novelty}
+
+\begin{table}[t]
+    \centering
+    \small
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.9cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+        \toprule
+        \textbf{Work} & \textbf{What it covers} & \textbf{What it leaves open for us} \\
+        \midrule
+        \citet{wen2025mindgaprevealinginconsistencies}
+        & NVIDIA H200 baseline against MI300X, Intel, Ascend, and Mac M4 Pro; automated model generation with 100,000+ variant models; layer tracing; open pipeline ; No Cross-Vendor Mismatch
+        & General ML models (not LLMs); one pass/fail tolerance; no tokens, task, downstream or attribution \\
+        \midrule
+        \citet{zhu2026demystifyingnumericalinstabilityllm}
+        & Layer-by-layer error growth, instruction-level profiling, accumulated error against answer flips; MCR-Bench
+        & Nondeterminism on NVIDIA against FP32;  No Cross-Vendor Mismatch\\
+        \midrule \citet{li2024fttnfeaturetargetedtestingnumerical,xie2026bitaccuratemodelinggpumatrix,khattak2026accuratemodelsamdmatrix}
+        & Numerical behaviour and bit-accurate models of NVIDIA and AMD matrix instructions
+        & Not connected to LLM outputs; we build on them for L0 \\
+        \midrule
+        \citet{zahid2024testinggpunumericsfinding} 
+        & Literal numeric difference between AMD vs NVIDIA (eg. different compiler optimization gives different result)
+        & No impact on higher level objective (eg. task accuracy, logits differences etc) \\
+        % \citet{chu2026margingatesparsemargintriggeredverification}
+        % & Top-1/top-2 margin against a perturbation bound, to find tokens that can flip
+        % & NVIDIA batch nondeterminism only; our fragility applies the same test to cross-vendor noise \\
+        % \citet{lorup2026stagereplay}
+        % & Replay and KV-cache transplant show divergence is inherited, not created locally
+        % & Single B200, no vendor comparison \\
+        \midrule
+        \citet{cooper2026acceleratingmitigationllminference}
+        & Bitwise-identical GEMM across NVIDIA generations
+        & Mitigation, slow, NVIDIA only (no cross-vendor), no benchmark \\
+        % \midrule
+        % \citet{rlkernel2026rfc,amd2026logprobdebug}
+        % & Trainer--rollout log-prob agreement at operator level
+        % & Each vendor checked against itself; explicitly no cross-architecture claim \\
+        \midrule
+        \citet{vitaledriftbench2026}
+        & Task flip rates across 105 serving configurations
+        & Task level only; configuration-label predictor \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Closest prior work and what each leaves open.}
+    \label{tab:related}
+\end{table}
+
+No published work combines cross-vendor LLM comparison, graded metric families and per-component attribution, but most individual pieces exist (\autoref{tab:related}). The closest is \citet{wen2025mindgaprevealinginconsistencies}, which compares an NVIDIA H200 baseline with MI300X, Intel, Ascend and an Apple M4 Pro on over 100,000 variant models. It judges each output against a single tolerance. It also uses NVIDIA as the baseline, which supports our choice of reference. Another work on instruction level builds on existing models of matrix instructions~\citep{fasi2021numerical,li2024fttnfeaturetargetedtestingnumerical,xie2026bitaccuratemodelinggpumatrix,khattak2026accuratemodelsamdmatrix} but did not associate it with the impact on later metric family
+
+What remains new is fourfold:
+\begin{enumerate}
+    \item cross-vendor LLM mismatch measured across all five metric families rather than one tolerance;
+    \item top-down attribution from a model's metric families to the operators that caused the change, with swap paths between matched stacks, including ported kernels, to confirm it;
+    \item a tool for kernel developers porting between vendors;
+    \item a downstream study that ties changes in a downstream task such as distillation or RL or reproduciblity or even benchmark test to a specific swap step.
+\end{enumerate}
+Apple Metal can still open to one consider. Maybe tenstorrent too?
+
+\section{Benchmark design}
+
+\subsection{Reference and target}
+For an input $x$ and weights $\theta$, the reference $R$ and target $T$ produce next-token logits $z_v(x)=f_v(x;\theta)\in\mathbb{R}^{V}$ for $v\in\{R,T\}$. The reference is always an NVIDIA execution: any deviation from it counts as mismatch, even when the target scores higher on a task. This reflects practice, where models, published scores, reference outputs and distillation teachers are produced on NVIDIA and other vendors are expected to reproduce them. Each AMD target is compared with the NVIDIA reference of its own hardware generation: A100 for MI210 (Ampere and CDNA2) and H200 for MI300X (Hopper and CDNA3). The reference runs in the same format as the target.
+
+\decisiontodo{Driftbench also consider safety (eg. whether the prompt output from safety to not safety)}
+\decisiontodo{Input distribution is considered as well (eg. code, math, safety, long context (reasoning), chat)}
+
+\subsection{Levels}
+Every comparison is measured at seven levels (\autoref{fig:ladder}): L0 accumulation inside one matrix instruction (MMA or MFMA), L1 the kernel (tiling, split-K, reduction order), L2 the operator (GEMM, attention, normalization, softmax, router top-$k$), L3 hidden states after each block and MoE router choices, L4 the logits, and L5 the workload, inference or training, whose outputs the metric families are computed on. Which all (kind of) represented in the the five metric families of \citet{2026fuadisamemodeldifferentoutput} (bitwise equality, value differences, top-$K$ consistency, token agreement, task accuracy), where value differences at L4 are the logit differences of that paper
+
+\begin{figure}[t]
+    \centering
+    \begin{tikzpicture}[
+        lvl/.style={draw, rounded corners=3pt, minimum height=0.8cm, align=left, font=\small, text width=6.4cm},
+        node distance=0.28cm,
+        >=Stealth]
+        \node[lvl] (l0) {\textbf{L0 Instruction}\\ Accumulation inside one MMA or MFMA tile};
+        \node[lvl, above=of l0] (l1) {\textbf{L1 Kernel}\\ Tiling, split-K, reduction order, atomics};
+        \node[lvl, above=of l1] (l2) {\textbf{L2 Operator}\\ GEMM, attention, normalization, softmax, top-$k$};
+        \node[lvl, above=of l2] (l3) {\textbf{L3 Layer}\\ Hidden states after each block; router choices};
+        \node[lvl, above=of l3] (l4) {\textbf{L4 Logits}\\ Next-token logits over the vocabulary};
+        \node[lvl, above=of l4] (l5) {\textbf{L5 Workload}\\ Training/Inference Outputs e.g.\ distillation/Task Accuracy};
+        \node[lvl, above=of l5] (mf) {\textbf{Five metric families}\\ Bitwise, values, top-$K$, tokens, task};
+        \foreach \a/\b in {l0/l1,l1/l2,l2/l3,l3/l4,l4/l5,l5/mf} \draw[->] (\a) -- (\b);
+        \draw[decorate, decoration={brace, amplitude=5pt}] ([xshift=6pt]l2.north east) -- ([xshift=6pt]l0.south east)
+            node[midway, right=8pt, align=left, font=\small] {\textbf{Tier 1}: operator harness\\ recorded inputs, seconds};
+        \draw[decorate, decoration={brace, amplitude=5pt}] ([xshift=6pt]l5.north east) -- ([xshift=6pt]l3.south east)
+            node[midway, right=8pt, align=left, font=\small] {\textbf{Tier 2}: model run\\ kernel as operator override};
+        \draw[decorate, decoration={brace, amplitude=5pt}] ([xshift=6pt]mf.north east) -- ([xshift=6pt]mf.south east)
+            node[midway, right=8pt, align=left, font=\small] {Metric Family};
+    \end{tikzpicture}
+    \caption{Mismatch propagates up the levels; the drill-down traces a change in the metric families back down to the operators that caused it. At every level we record local and accumulated mismatch.}
+    \label{fig:ladder}
+\end{figure}
+
+\decisiontodo{Connect with KernelBench (since kernelbench only on each operation, but we will do it end2end)}
+
+\subsection{Local and accumulated mismatch}
+At each level the observed mismatch mixes what the component creates with what it inherits. Let $h_v^{\ell}$ be the output of level $\ell$ in execution $v$, $g_T^{\ell}$ the target's computation at that level, and $d$ a distance such as MSE or forward KL. We define
+\begin{equation}
+    A_{\ell}=d\bigl(h_T^{\ell},\,h_R^{\ell}\bigr),\qquad
+    L_{\ell}=d\bigl(g_T^{\ell}(h_R^{\ell-1}),\,h_R^{\ell}\bigr),\qquad
+    \rho_{\ell}=A_{\ell}/A_{\ell-1}.
+\end{equation}
+The accumulated mismatch $A_{\ell}$ comes from running the target end to end. The local mismatch $L_{\ell}$ comes from replaying the reference's recorded inputs into the target component. The ratio $\rho_{\ell}$ measures propagation, growing above one and shrinking below it. Replay costs extra forward passes, so it runs on a probe subset of about 64 prompts.
+
+\subsection{Fragility}
+For each prompt position we report how close the reference's choice is to changing. With $m(x)=z_{R,(1)}(x)-z_{R,(2)}(x)$ the gap between the reference's two largest logits and $\varepsilon_T$ the cross-vendor logit perturbation measured on the probe set, the argmax can change only when $m(x)\le 2\varepsilon_T$~\citep{chu2026margingatesparsemargintriggeredverification}. We report
+\begin{equation}
+    \phi(x)=\frac{m(x)}{2\,\varepsilon_T},
+\end{equation}
+where $\phi(x)<1$ marks a position at risk. It is a measurement, not a trained predictor.
+
+\subsection{Swap paths and matched stacks}
+\emph{Swap paths} are the follow-up to the drill-down: once it flags a component, we change it, one component at a time, and measure every level after each step, so each component's share of the mismatch can be attributed. Every comparison is between \emph{matched stacks}, which differ only in the vendor and each vendor's counterpart of a component. Model, weights, inputs, format, batch size and framework version are identical, and a non-vendor setting such as batch size is changed on both sides together. A counterpart is either a declared port of the same algorithm, such as FlashAttention and its ROCm port, or what each vendor's stack selects by default for the same call, such as cuBLAS and hipBLASLt. Where no port exists or formats differ, we still run the comparison as an approximate counterpart and explain the difference. Same-vendor changes, such as vLLM to SGLang on one GPU or A100 to H200, are out of scope.
+
+An example path on the A100 and MI210 pair is:
+\begin{enumerate}
+    \item the NVIDIA reference against MI210 with vendor defaults, giving the total cross-vendor mismatch;
+    \item the MI210 attention swapped for a FlashAttention port, giving the port's share;
+    \item batch size changed from 1 to 8 on both sides, giving how batching interacts with the vendor difference.
+\end{enumerate}
+A kernel developer testing one ported kernel runs a path of length one. Attribution can depend on the order of steps, so case studies report at least two orders.
+
+\subsection{Two tracks}
+The benchmark is split by how model outputs are used, because the NVIDIA standard runs in a different format in each workflow (\autoref{tab:tracks}). Further tracks, such as evaluation leaderboards or RL on its own, can be added without changing these two.
+
+\begin{table}[t]
+    \centering
+    \small
+    \begin{tabularx}{\textwidth}{@{}l X X@{}}
+        \toprule
+        & \textbf{Inference track} & \textbf{Training track} \\
+        \midrule
+        Outputs consumed as & Generated tokens and answers & Probabilities: distillation targets, RL log-probs \\
+        NVIDIA reference & Serving stack (vLLM or SGLang) & Torchtitan \\
+        Precision & BF16 or FP8 & BF16 or FP32 \\
+        Metric families read first & Token agreement, task accuracy, plus fragility & Value differences (KL on logits), top-$K$ consistency \\
+        % Track-specific swap steps & Framework, batching & None beyond the shared ones \\
+        Workload (L5) & Generation and answers & Distillation (E7); RL as a stretch goal \\
+        \bottomrule
+    \end{tabularx}
+    \caption{The two tracks of the benchmark.}
+    \label{tab:tracks}
+\end{table}
+
+\subsection{Controls}
+\begin{itemize}
+    \item \textbf{Noise floor.} Every stack is run twice against itself, varying batch composition where relevant, because serving frameworks are not deterministic across batches by default~\citep{he2025nondeterminism}. A difference counts only when it exceeds the noise floors on both sides.
+    \item \textbf{High-precision check.} An FP64 or FP32 run of a single operator, used only in tier 1 to explain where a difference comes from, such as a different accumulation order. It never judges which vendor is right.
+    \item \textbf{Format failures.} A run that overflows its format is reported separately from mismatch. In Jais~\citep{anwar2026jais2familyarabiccentric}, a block-20 MLP activation reaches about $1.2\times10^{5}$ in BF16, above the FP16 maximum of 65{,}504, so FP16 fails on any vendor.
+\end{itemize}
+
+\subsection{Formats and quantization}
+\decisiontodo{Talk about quantization as well!}
+The inference track includes FP8 because production serving increasingly runs in it and kernel developers write FP8 kernels. We plan two comparisons: FP8 against FP8 across vendors, which isolates vendor mismatch, and a BF16 reference against an FP8 target, which combines quantization error with vendor mismatch. The first is not truly matched on the H200 and MI300X pair, because MI300X supports only the FNUZ variants of FP8 while H200 uses the OCP formats~\citep{amdhipfp8}; OCP FP8 arrives on AMD with the MI350 series~\citep{amdmi350}. We will therefore label those results as approximate counterparts. FP4 is not yet planned, and FP8 is a range risk in its own right, since E4M3 tops out at 448, which makes the format-failure check above more important. Experiment E3 runs both comparisons.
+
+\section{What we will run}
+The study is top-down. We take a model, break it into the low-level operations it actually runs, run a real workload on the NVIDIA reference and the AMD target, and measure the metric families on the outputs. We then drill down to find which operations created the mismatch and which only passed it on, and repeat for several models. Every experiment therefore ends at the metric families: bitwise equality and value differences apply at every level, while top-$K$ consistency, token agreement and task accuracy exist only at the model's output, and each experiment reports at least one of these upper three.
+
+\decisiontodo{How to abstract this (eg. make it model agnostic) or do it manually (eg. take several models and we break it down ourselves)}
+
+\subsection{The pipeline for one model}
+\begin{enumerate}
+    \item \textbf{Decompose.} Trace one inference or training step to obtain the model's \emph{operator inventory}: every GEMM, attention, normalization and router call, with its shapes and format.
+    \item \textbf{Run the workload.} Run the same inference or training workload (L5) on the NVIDIA reference and on the AMD target, as matched stacks, each twice to measure its noise floor.
+    \item \textbf{Measure the outputs.} Compute the five metric families on the workload's outputs, and fragility for every prompt position.
+    \item \textbf{Drill down.} Record the accumulated mismatch $A_\ell$ at every level, and replay the reference's inputs into each target layer and operator on the probe subset to obtain the local mismatch $L_\ell$. This attributes the change in the outputs to the operators and layers that created it.
+    \item \textbf{Swap and re-measure.} Change the operator the drill-down flags, for example the attention kernel or the GEMM library, as a swap step, and repeat steps 2 to 4.
+\end{enumerate}
+
+\paragraph{Generalization hypothesis.} Most LLMs call the same few operators. We expect an operator's local mismatch on a given vendor pair and shape to be similar whichever model calls it, so that per-operator profiles transfer across models. We expect propagation and the effect on outputs not to transfer, since they depend on depth, activation scale, routing and the task's margins. Testing which of these holds is itself a result (E6).
+
+\begin{table}[t]
+    \centering
+    \small
+    \begin{tabularx}{\textwidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{1.9cm} >{\raggedright\arraybackslash}p{3.2cm}@{}}
+        \toprule
+        & \textbf{Question} & \textbf{Workload} & \textbf{Metric families reached} \\
+        \midrule
+        E1 & For each model, which operators and layers explain the change in its outputs? & Inference & All five \\
+        E2 & How much does swapping a flagged component change the outputs? & Inference & All five \\
+        E3 & How do lower-precision formats, including an FP8 KV cache, change the outputs? & Inference & All five \\
+        E4 & Which prompts are at risk of changing their answer? & Inference & Top-$K$, tokens, task \\
+        E5 & Do an operator's low-level numbers predict its effect on the outputs? & Inference & Tokens, task \\
+        E6 & Which results transfer across models, and which must be measured per model? & Inference & Value differences, top-$K$, tokens, task \\
+        E7 & Which component changes what a distilled student learns? & Training & Value differences, top-$K$, task (student) \\
+        \bottomrule
+    \end{tabularx}
+    \caption{The seven experiments. Each runs the pipeline above on one workload and reports the metric families on its outputs.}
+    \label{tab:experiments}
+\end{table}
+
+\paragraph{E1: Top-down attribution.} For each model we run steps 1 to 4 of the pipeline. The result is the change in each metric family together with a propagation profile ($A_\ell$, $L_\ell$ and $\rho_\ell$ per level, including router values and expert choices for MoE models) and a ranking of the operators and layers that contribute most. The high-precision check explains the largest operator-level differences, for example a different accumulation order inside the matrix instruction~\citep{xie2026bitaccuratemodelinggpumatrix,khattak2026accuratemodelsamdmatrix}.
+
+\paragraph{E2: Swap-path follow-up.} Starting from the components E1 flags, we change one at a time: the attention kernel, the GEMM library, batch size and tensor-parallel degree, and the serving framework. Non-vendor settings change on both sides together, and each step's share of the change in every metric family is reported in at least two orders. A kernel developer testing one ported kernel runs this experiment with a single step.
+
+\paragraph{E3: Formats and KV cache.} We repeat E1 and E2 in the two format comparisons defined above, the same format on both vendors and a BF16 reference against a low-precision target, for FP8 weights and activations and for an FP8 KV cache. Approximate counterparts and format failures are reported separately.
+
+\paragraph{E4: Fragility.} Using the fragility $\phi(x)$ defined above, we check how well $\phi(x)<1$ anticipates the changes in top-$K$, tokens and task answers observed in E1 and E2, reported as precision and recall.
+
+\paragraph{E5: Tier validation.} We rank the operator variants and swap steps from E2 by their tier-1 local mismatch and by their tier-2 changes in token agreement and task accuracy, and report the rank correlation with confidence intervals. A high correlation means a kernel developer can trust the fast tier; a low one means propagation is not monotone and the full run cannot be skipped.
+
+\paragraph{E6: Generalization across models.} We compare E1's per-operator local mismatch and propagation profiles across models, including model families that differ only in size or training progress and structural variants of real models, such as truncated depth or a different router top-$k$. This tests the generalization hypothesis: whether operator profiles transfer while propagation and output effects must be measured per model.
+
+\paragraph{E7: Training workload.} We run the pipeline on a distillation workload, where the teachers differ by one swap step. The teachers' differences are measured in value differences and top-$K$, and the effect on the student in its task accuracy and changed answers. We ask which component changes the student, and whether E1's local mismatch or E4's fragility profile anticipates the size of the change. The ICLR paper only showed that a teacher on another vendor changes the student~\citep{2026fuadisamemodeldifferentoutput}; attributing the change keeps this work distinct from that submission while it is under review. RL with rollouts on AMD and the trainer on NVIDIA~\citep{qi2025defeatingtraininginferencemismatchfp16} is a stretch goal.
+
+\section{The tool}
+The released tool has two tiers, so a kernel developer can iterate in seconds and run the full check before release.
+\begin{itemize}
+    \item \textbf{Tier 1, operator harness.} Tests one kernel on the shapes and inputs of a model's operator inventory (step 1 of the pipeline), measuring L0 to L2 without loading the model. The high-precision check lives here.
+    \item \textbf{Tier 2, model run.} Runs the full top-down pipeline for a model: decompose, run the workload, measure the metric families and fragility, and drill down. A kernel under test is registered as a drop-in PyTorch operator override, so the same run measures its effect from L3 up to the metric families.
+    \item Serving-framework integration (vLLM, SGLang) is used in our own experiments but is not part of the public plug-in interface at first.
+\end{itemize}
+
+Experiment E5 checks whether tier 1 can stand in for tier 2.
+
+\section{Open concerns}
+\begin{enumerate}
+    \item \textbf{FP8 and FP4.} The treatment in the formats subsection is provisional, including how to present FNUZ against OCP results.
+    \item \textbf{Reference pack.} Code will be released and raw logits will not. Undecided is whether to release a small NVIDIA reference pack (token sequences, top-$K$ logits, full logits for about 64 probe prompts, recorded tier-1 operator data), without which a developer with only AMD or Apple hardware cannot run the benchmark.
+    \item \textbf{Same-source bridge.} Running an identical Triton kernel on both vendors would separate the device's instruction-level effect from each vendor's library choice, as the ICLR matmul study did. We keep it possible but have not committed to it as a standard step.
+    \item \textbf{Citation for NVIDIA as the industry standard.} Currently based on practitioner accounts; \citet{wen2025mindgaprevealinginconsistencies} is a partial precedent.
+    \item \textbf{Venue and timing.} MLSys 2027 closes on 30 October 2026, too soon for this scope. The plan favours a thorough study; candidates are ICML 2027 or MLSys 2028.
+\end{enumerate}
+
+\bibliography{proposal}
+\bibliographystyle{plainnat}
+
+\end{document}
