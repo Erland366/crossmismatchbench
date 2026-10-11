@@ -140,3 +140,22 @@ def test_experts_component_is_required_for_moe_and_refused_for_dense():
         "experts_implementation"] == "grouped_mm"
     with pytest.raises(ValueError, match="no effect on a dense"):
         load_kwargs(tiny_llama().config, ATTN + (Component("experts", "eager", "x"),))
+
+
+def test_planted_fault_moves_every_element_one_ulp_and_only_once():
+    from crossmismatchbench.executor import realize_components
+    from crossmismatchbench.stack import Component
+    from test_hf import tiny_llama
+
+    model = tiny_llama("eager")
+    name = "model.layers.1.mlp.down_proj.weight"
+    before = dict(model.named_parameters())[name].detach().clone()
+    fault = Component("fault", f"ulp_away@{name}", "1")
+    realize_components(model, [fault])
+    after = dict(model.named_parameters())[name].detach()
+    assert ((after.view(torch.int16) - before.view(torch.int16)) == 1).all()
+    assert (after.abs() > before.abs()).all() and (torch.sign(after) == torch.sign(before)).all()
+    with pytest.raises(ValueError, match="already"):
+        realize_components(model, [fault])
+    with pytest.raises(ValueError, match="no parameter"):
+        realize_components(model, [Component("fault", "ulp_away@nope", "1")])
