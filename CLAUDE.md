@@ -11,12 +11,12 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
 | `docs/pilots/` | Pilot cards awaiting approval (E5) |
-| `docs/WORKLOADS.md` | Pinned dataset revisions and the open workload choices (Q57-Q59) |
+| `docs/WORKLOADS.md` | Pinned dataset revisions and the workload choices (Q57-Q59) |
 | `docs/WORKLOG.md` | What each work session did, bugs found, observations (read first after an unattended session) |
 | `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
 | `docs/CONTEXT.md` | Glossary. Use these terms; the `_Avoid_` lines list words not to use |
 | `docs/adr/` | Decision records 0001-0010, with the reasoning behind each decision |
-| `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q59 with status, plus a novelty check of prior work |
+| `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q62 with status, plus a novelty check of prior work |
 | `docs/prior_work/iclr2027_submission.pdf`, `iclr2027_source/` | Our ICLR paper (submitted version) and its LaTeX source |
 | `docs/prior_work/preprint_final.pdf` | Later preprint version of the same paper (2026-10-04) |
 | `docs/prior_work/driftbench_mlsys2026.pdf` | DriftBench (Vitale, MLSys 2026), the closest benchmark |
@@ -35,6 +35,7 @@ Tests: `uv venv .venv && uv pip install -p .venv/bin/python -e '.[dev]'`, then `
 - Hypothesis: an operator's local mismatch transfers across models; propagation and output effects do not.
 
 - Decided 2026-10-10 (Q32-Q49): manual decomposition first; plain PyTorch executor first; strict vendor rule; FP8 on both sides with emulated pairs (ADR 0009); operator sites from the model's math (ADR 0010); Tenstorrent Blackhole p150b as a second target (A100 primary reference, H200 check); safety inputs added; reference pack released; FP4 out of scope for paper 1.
+- Decided 2026-10-11 (Q54-Q62, except the safety set and judge in Q58): Llama-3.1-8B-Instruct (unsloth mirror, byte-identical); eager attention and `grouped_mm` experts in the starting stack, SDPA and the eager experts loop as AMD-side swaps; the A100 pack holds eager and SDPA runs (Tenstorrent pairs with SDPA); full logits and step captures on separate prompt counts; ICLR plain-text format for MMLU/ARC and the chat template for generated tasks; MATH-500 for now; FP8 checkpoint `RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic`; Llama-3.1-8B is the only required model shared with Tenstorrent.
 
 ## Open questions
 

@@ -24,19 +24,19 @@ Changing any part of the contract needs both people to agree.
 | E2b HF inventory + completeness check | Done on MI210 with real weights (2,377 ATen ops, all mapped); kernel names attributed. A100 inventory check pending (needs A100) | `inventories/llama-3.1-8b/`, `scripts/check_inventory.py`, `scripts/profile_kernels.py` |
 | E3 metric families | Done, following the ICLR formulas and code. A parity check against ICLR numbers is blocked: the AMD-side OLMoE logits are no longer in `deadline_runs` | `metrics.py` |
 | E4 executor | Done: score and generate modes, step capture; MI210 self-repeat bit-identical on real Llama | `executor.py`, `scripts/run_workload.py` |
-| E5 pilot | **Card drafted, needs approval**, blocked on Q55, Q56, Q59 | `docs/pilots/E5-llama-a100-mi210.md` |
+| E5 pilot | **Card drafted, needs approval**, its open choices are settled; awaiting approval | `docs/pilots/E5-llama-a100-mi210.md` |
 | E6 replay and drill-down | Code done; same-device replay reproduces every step bit for bit on real Llama (452 sites) and OLMoE (260 sites, router agreement included). Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
 | Tier 1 harness (ADR 0005) | Done: real Llama (450 steps, 8 s) and OLMoE (258 steps) replayed from recorded inputs without a forward, bit-identical to tier 2 on the same device | `tier1.py`, `scripts/tier1_replay.py` |
 | E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
 | E8 more models | OLMoE site list and inventory done (checked with real weights under `eager` and `grouped_mm` experts). Qwen2.5-7B done but checked on a tiny config only (weights not local) | `sites/`, `inventories/` |
-| E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH variant, safety set and prompt format open (Q57-Q59) | `docs/WORKLOADS.md` |
-| E10 FP8 | Emulated and native W8A8 linears written and unit-tested (scales after the GEMM; native raises on MI210). No FP8 run made; checkpoint choice open (Q61) | `fp8.py` |
+| E9 workloads | Revisions pinned for MMLU, ARC, GSM8K, HumanEval; MATH-500 for now (Q57), prompt format decided (Q59); safety set and judge open (Q58) | `docs/WORKLOADS.md` |
+| E10 FP8 | Emulated and native W8A8 linears written and unit-tested (scales after the GEMM; native raises on MI210). No FP8 run made; checkpoint `RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic@442e7f5` (Q61) | `fp8.py` |
 | E11 L0 probes | Earlier MFMA probe wrapped as an L0 probe; it reproduces the August MI210 capture bit for bit (20/20). New `tl.dot` probe selects the MFMA shape; its 32x32 path reproduces the capture (20/20). On the 21 feature cases, `v_mfma_f32_16x16x16bf16_1k` gives the same bits as two chained `32x32x8bf16_1k`. Paper figures not verified (arXiv blocked by the cluster proxy) | `probes/legacy_mma.py`, `probes/triton_dot.py`, `scripts/l0_mfma_shapes.py` |
 | E12 AMD swaps | Swap-path runner written and tested on a tiny model. The executor realizes `gemm` (hipBLASLt or rocBLAS), `attention`, `experts` and `fp8_linear` components and rejects unknown ones. No real swap path run yet (each one is an experiment and needs approval) | `swappath.py`, `scripts/run_swap_path.py` |
 | E13 citation | Blocked: arXiv blocked by the proxy; only snippet-level candidates (Mind the Gap uses NVIDIA as the reference) | |
 | R2 for Ryaas | Unblocked once S1 signs off; guide written | `docs/TENSTORRENT_GUIDE.md` |
 
-Open questions raised while working: Q54 (Instruct), Q57 (MATH-500 for now), Q60 (`grouped_mm`) and Q62 (Llama only, Qwen2.5 stretch) were decided on 2026-10-11; Q55 full-logit prompts, Q56 attention backend, Q58 safety set and judge, Q59 prompt format and Q61 FP8 checkpoint are open.
+Open questions raised while working (Q54-Q62) were decided on 2026-10-11, except the safety set and refusal judge (Q58).
 
 ## Shared (both)
 

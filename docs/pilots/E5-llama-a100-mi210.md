@@ -1,7 +1,7 @@
 # E5 pilot card: Llama-3.1-8B BF16, A100 ↔ MI210
 
 **Status: DRAFT, NOT APPROVED.** Nothing in this card has run. It needs explicit
-approval, and four open choices must be settled first (marked **OPEN**).
+approval. Its open choices (Q54-Q56, Q59) were settled on 2026-10-11.
 
 ## Purpose
 
@@ -24,14 +24,14 @@ claim is made from it.
 | Framework | transformers 5.13.0, HF implementation (`model_impl=hf:5.13.0`) on both sides | Decided (Q33), matches ICLR |
 | GEMM library | torch default on each side: cuBLASLt on A100, hipBLASLt on MI210 (declared counterpart; `--component gemm=hipBLASLt:<ver>:cuBLASLt`) | Proposal (rocBLAS / cuBLAS is a later E12 swap) |
 | dtype | bf16 | Decided |
-| Attention component | `attention=eager` (as in ICLR) or `sdpa`, the same on both sides for the pilot | **OPEN, Q56** |
+| Attention component | `attention=eager` on both sides (as in ICLR); an A100 `sdpa` reference run is also made for the pack (Q56b) | Decided, Q56 |
 | Batch size | 1 | Decided |
 | KV cache in generation | proposal: `false` (exact recompute, matching "no KV cache during evaluation" in ICLR) | Proposal |
 | TF32 / deterministic modes | off / off (torch defaults; recorded in `environment`) | Matches ICLR |
-| Prompts | proposal: 32 MMLU + 32 GSM8K questions from the pinned revisions in `docs/WORKLOADS.md`, plain text, no chat template | **OPEN, Q59** |
+| Prompts | 32 MMLU (ICLR format, plain text ending in `Answer:`, letter read from the logits at that position) + 32 GSM8K (chat template, generated) from the pinned revisions in `docs/WORKLOADS.md`. Counts are a proposal | Format decided, Q59 |
 | Generation | greedy, `max_new_tokens` proposal 256 | Proposal |
 | Score mode | teacher-forced on the A100 continuations, on both sides | Decided (ADR 0010) |
-| Probe prompts (full logits and step captures) | proposal: first 4 prompts (about 1.5 GB of captures per prompt at 256 tokens) | **OPEN, Q55** |
+| Full logits / step captures | full logits on all 64 prompts (`--logit-prompts 64`, about 130 MB per GSM8K prompt at 256 tokens); step captures on the first 4 GSM8K prompts (about 1.5 GB each) | Decided, Q55 |
 | Self-repeats | one repeat of generate and score on each side | Decided (noise floor, Q20) |
 | Replay | `scripts/replay_local.py` on the MI210, using the A100 captures | Decided |
 

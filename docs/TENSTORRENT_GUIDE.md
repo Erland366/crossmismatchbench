@@ -90,7 +90,9 @@ its docstring):
 - `record.json` (a `RunRecord`).
 
 `scripts/compare_runs.py --kind matched --cross-generation` then compares the
-run against the A100 pack. The pairing is cross-generation by definition
+run against the A100 pack. The pack holds an eager and an SDPA A100 run. Your
+primary pairing is A100 SDPA, fused attention against fused attention, and A100
+eager is also reported (Q56b). The pairing is cross-generation by definition
 (Q44b), so the flag is required. A100 is the primary reference and H200 the
 second check.
 

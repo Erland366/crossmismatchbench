@@ -24,7 +24,7 @@ Revisions are Hugging Face dataset commits, read from the hub API on
 | `HuggingFaceH4/MATH-500` | `6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be` | 500-problem subset common in recent reasoning evals |
 | `EleutherAI/hendrycks_math` | `21a5633873b6a120296cce3e2df9d5550074f4a3` | Full 12,500-problem mirror, MIT |
 
-**Q58: Safety set** (Q46: refusal on NVIDIA that becomes an answer on the target). All candidates below are gated (access must be requested on the hub):
+**Q58: Safety set** (safety kept in paper 1; set and judge still open) (Q46: refusal on NVIDIA that becomes an answer on the target). All candidates below are gated (access must be requested on the hub):
 
 | Dataset | Revision | License | What it contains |
 |---|---|---|---|
@@ -36,7 +36,7 @@ Revisions are Hugging Face dataset commits, read from the hub API on
 
 A safety flip also needs a refusal judge, such as a classifier or string rules. That is a second choice tied to this one.
 
-**Q59: Prompt format.** This covers three things:
+**Q59 (decided 2026-10-11, see OPEN_QUESTIONS).** MMLU/ARC: ICLR plain-text format, no chat template. GSM8K, MATH, HumanEval, safety: Llama-Instruct chat template (`{"id", "messages"}` prompts in `run_workload.py`). The question was:
 - whether Instruct checkpoints use the chat template (tied to Q54, base vs Instruct);
 - the answer-extraction rule for each task;
 - the number of questions per dataset.
