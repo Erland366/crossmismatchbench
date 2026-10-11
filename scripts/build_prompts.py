@@ -1,8 +1,8 @@
 """Build a prompts file for run_workload.py from a pinned dataset revision (E9, Q59).
 
     python scripts/build_prompts.py --dataset mmlu --n 32 --seed 0 --out workloads/e5/mmlu32.json
-    python scripts/build_prompts.py --dataset gsm8k --n 32 --seed 0 --gsm8k-instruction answer-line \
-        --out workloads/e5/gsm8k32-answerline.json
+    python scripts/build_prompts.py --dataset gsm8k --n 32 --seed 0 --gsm8k-instruction answer-number \
+        --out workloads/e5/gsm8k32-answernumber.json
 
 The parquet file is fetched at the revision pinned in docs/WORKLOADS.md and its
 sha256 is checked against the hub's LFS hash, so a changed file fails loudly.
@@ -15,7 +15,8 @@ Formats (Q59):
 - gsm8k: {"id", "messages", "answer"}; one user message, sent through the chat
   template by run_workload.py; answer is the gold number after "####". The
   message is the question alone (--gsm8k-instruction none, the first E5 runs) or
-  the question followed by ANSWER_LINE (answer-line, Q63), which tasks.py reads.
+  the question followed by an instruction to end with "The answer is" and the
+  number (answer-number, Q64; answer-line was the Q63 wording), which tasks.py reads.
 A manifest (<out>.manifest.json) records the dataset, revision, file hash and seed.
 """
 
@@ -41,7 +42,9 @@ DATASETS = {
               "sha256": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59"},
 }
 LETTERS = "ABCDE"
-GSM8K_INSTRUCTIONS = {"none": "", "answer-line": "\n\nEnd your response with 'The answer is N'."}  # Q63
+# Q63, Q64: "answer-line" made 5/32 replies copy the placeholder ("The answer is N."); "answer-number" replaces it.
+GSM8K_INSTRUCTIONS = {"none": "", "answer-line": "\n\nEnd your response with 'The answer is N'.",
+                      "answer-number": "\n\nEnd your response with 'The answer is' followed by the final number."}
 
 
 def mmlu_text(question: str, choices: list[str]) -> str:

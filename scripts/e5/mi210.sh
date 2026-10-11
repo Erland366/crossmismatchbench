@@ -10,7 +10,7 @@ REV=4699cc75b550f9c6f3173fb80f4703b62d946aa5
 MODEL=$HF_HOME/hub/models--unsloth--Llama-3.1-8B-Instruct/snapshots/$REV
 case $task in
   mmlu) prompts=workloads/e5/mmlu32.json; new_tokens=1 ;;
-  gsm8k) prompts=workloads/e5/gsm8k32-answerline.json; new_tokens=512 ;;  # Q63
+  gsm8k) prompts=workloads/e5/gsm8k32-answernumber.json; new_tokens=512 ;;  # Q63, Q64
   *) echo "unknown task $task" >&2; exit 2 ;;
 esac
 common=(--run-dir "$run_dir" --role "$role" --model-path "$MODEL" --model-id unsloth/Llama-3.1-8B-Instruct

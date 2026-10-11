@@ -26,3 +26,5 @@ def test_build_keeps_sample_order_and_formats():
     assert g[0]["messages"] == [{"role": "user", "content": "q"}] and g[0]["answer"] == "5" and "text" not in g[0]
     g = build("gsm8k", [{"question": "q", "answer": "#### 5"}], [0], "answer-line")
     assert g[0]["messages"][0]["content"] == "q\n\nEnd your response with 'The answer is N'."
+    g = build("gsm8k", [{"question": "q", "answer": "#### 5"}], [0], "answer-number")
+    assert g[0]["messages"][0]["content"] == "q\n\nEnd your response with 'The answer is' followed by the final number."
