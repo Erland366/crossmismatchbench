@@ -24,7 +24,7 @@ Changing any part of the contract needs both people to agree.
 | E2b HF inventory + completeness check | Done on MI210 with real weights (2,377 ATen ops, all mapped); kernel names attributed. A100 inventory check pending (needs A100) | `inventories/llama-3.1-8b/`, `scripts/check_inventory.py`, `scripts/profile_kernels.py` |
 | E3 metric families | Done, following the ICLR formulas and code. A parity check against ICLR numbers is blocked: the AMD-side OLMoE logits are no longer in `deadline_runs` | `metrics.py` |
 | E4 executor | Done: score and generate modes, step capture; MI210 self-repeat bit-identical on real Llama | `executor.py`, `scripts/run_workload.py` |
-| E5 pilot | **Card drafted, needs approval**, blocked on Q54, Q55, Q56, Q59 | `docs/pilots/E5-llama-a100-mi210.md` |
+| E5 pilot | **Card drafted, needs approval**, blocked on Q55, Q56, Q59 | `docs/pilots/E5-llama-a100-mi210.md` |
 | E6 replay and drill-down | Code done; same-device replay reproduces every step bit for bit on real Llama (452 sites) and OLMoE (260 sites, router agreement included). Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
 | Tier 1 harness (ADR 0005) | Done: real Llama (450 steps, 8 s) and OLMoE (258 steps) replayed from recorded inputs without a forward, bit-identical to tier 2 on the same device | `tier1.py`, `scripts/tier1_replay.py` |
 | E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
@@ -36,7 +36,7 @@ Changing any part of the contract needs both people to agree.
 | E13 citation | Blocked: arXiv blocked by the proxy; only snippet-level candidates (Mind the Gap uses NVIDIA as the reference) | |
 | R2 for Ryaas | Unblocked once S1 signs off; guide written | `docs/TENSTORRENT_GUIDE.md` |
 
-New open questions raised while working (none decided by the agent): Q54 base vs Instruct checkpoint, Q55 full-logit prompts, Q56 attention backend, Q57 MATH variant, Q58 safety set and judge, Q59 prompt format, Q60 MoE experts implementation.
+Open questions raised while working: Q54 (Instruct), Q57 (MATH-500 for now), Q60 (`grouped_mm`) and Q62 (Llama only, Qwen2.5 stretch) were decided on 2026-10-11; Q55 full-logit prompts, Q56 attention backend, Q58 safety set and judge, Q59 prompt format and Q61 FP8 checkpoint are open.
 
 ## Shared (both)
 
@@ -102,7 +102,7 @@ AMD/NVIDIA pipeline:
 - [ ] **R4** Replay of reference inputs into one Tenstorrent op at a site (local mismatch).
 - [ ] **R5** Tenstorrent target-side swaps, starting from the faithful configuration: math fidelity (LoFi/HiFi2/HiFi3), `fp32_dest_acc_en`, approximate exp/SFPU modes, `packer_l1_acc`. Each one is recorded as a component.
 - [ ] **R6** Tenstorrent L0 probe through the shared interface: `matmul_tiles` under each fidelity and accumulator setting, measuring the numeric features (Q40). First find out whether raw accumulator bits can be read past the packer.
-- [ ] **R7** A second shared model on Tenstorrent, repeating R2–R4 against its site list. Qwen2.5-7B is not listed for a single p150, so which model is open (Q62). Needs E8 and an E7 pack.
+- [ ] **R7** A second shared model on Tenstorrent, repeating R2–R4 against its site list. Qwen2.5-7B is not listed for a single p150, so it is a stretch goal tried in R1; if it does not run, Llama-3.1-8B is the only shared model (Q62). Needs E8 and an E7 pack.
 - [ ] **R8** Later: TT-XLA (`torch.compile` from HF code) as a `model_impl` swap (Q42).
 
 ## Order and dependencies

@@ -13,9 +13,11 @@ Revisions are Hugging Face dataset commits, read from the hub API on
 | Inference: math | `openai/gsm8k` | `740312add88f781978c0658806c59bc2815b9866` | MIT | Decided (Q17) |
 | Inference: code | `openai/openai_humaneval` | `7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544` | MIT | Decided (Q17) |
 
+| Inference: math | `HuggingFaceH4/MATH-500` | `6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be` | see hub | Decided for now (Q57); revisit before the full benchmark |
+
 ## Open choices (not made by the agent)
 
-**Q57: MATH variant.** The original `hendrycks/competition_math` is no longer on the hub. Candidates:
+**Q57 (decided for now: MATH-500).** The original `hendrycks/competition_math` is no longer on the hub. Candidates considered:
 
 | Dataset | Revision | Notes |
 |---|---|---|

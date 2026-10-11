@@ -18,7 +18,7 @@ claim is made from it.
 
 | Variable | Value | Status |
 |---|---|---|
-| Model | Llama-3.1-8B. Base `meta-llama/Llama-3.1-8B` or Instruct (local copy `unsloth/Llama-3.1-8B-Instruct@4699cc7`) | **OPEN, Q54** |
+| Model | Llama-3.1-8B-Instruct, `unsloth/Llama-3.1-8B-Instruct@4699cc7` (byte-identical to Meta's) | Decided, Q54 |
 | Reference | A100 (Slurm cluster used for ICLR), CUDA 12.8 build of torch 2.7.1 | Decided (Q14) |
 | Target | MI210 (`faculty` partition), ROCm 6.3 build of torch 2.7.1 | Decided |
 | Framework | transformers 5.13.0, HF implementation (`model_impl=hf:5.13.0`) on both sides | Decided (Q33), matches ICLR |
