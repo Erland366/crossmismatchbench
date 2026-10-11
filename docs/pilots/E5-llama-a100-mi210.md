@@ -65,7 +65,7 @@ claim is made from it.
 
 The MI210 smoke test (2 prompts, 16 tokens) took about 22 s per run, including
 model loading.
-- **Generation:** GSM8K (32 prompts × 256 tokens, no KV cache) is about 8K forward passes per generate run, roughly 0.5 to 1 GPU-hour per run. MMLU is 32 forward passes.
+- **Generation:** measured on the MI210 (2026-10-11): a GSM8K generate run (32 prompts, up to 512 tokens, replies 52 to 279 tokens, no KV cache) takes about 5 minutes; an MMLU run about 25 s. The A100 time is not known yet.
 - **Runs:** each side makes two generate runs (reference or target, plus a self-repeat), so roughly 1 to 2 GPU-hours per side. Score runs take a few minutes each.
 - **Storage per GSM8K score run:** about 2 GB of full logits plus about 6 GB of step captures. With five such runs (A100 eager ×2, A100 SDPA, MI210 ×2), that is about 40 GB in total.
 
