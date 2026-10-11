@@ -103,3 +103,14 @@ The MI210 generate runs stand in for the A100 reference.
 - Q63.
 - A100 access for pilot step 0 (inventory check) and the A100 runs.
 - S1 sign-off with Ryaas.
+
+## 2026-10-11 (day, continued): planted-fault check, Q63 runs
+
+- **Planted-fault check at full size** (`runs/e5-rehearsal-mi210/*fault-L5down*`; tooling check, not a result). A test-only `fault` component (`ulp_away@<param>`) moves every element of `model.layers.5.mlp.down_proj.weight` one bf16 ULP away from zero on the target. It is recorded in the stack, so replay rebuilds it, and a matched pair refuses it.
+  - Comparison: the 84 steps before `L5.mlp.down` are identical; all 368 from `L5.mlp.down` to `lm_head` differ.
+  - Local replay: local mismatch only at `L5.mlp.down` (about 13% of its values bit-equal, max_abs 7.8e-3); accumulated at all 368 later steps.
+  - Tier 1: of 450 operators run alone, only `L5.mlp.down` differs.
+  - Output effect of this one-ULP change: forward KL 3.2e-4, top-1 agreement 99.8%.
+- **Q63 decided and run:** answer-line instruction, extraction of N, 512 tokens (`workloads/e5/gsm8k32-answerline.json`). MI210 target and self-repeat: 32/32 rollouts bit-identical, 24/32 correct on both, 0 flips.
+- **Found (Q64, open):** 5 of 32 replies end with the literal "The answer is N." (the placeholder was copied); 1 reply hit 512 tokens. The earlier GSM8K runs (`gen-gsm8k-*`, bare question) are kept and marked superseded.
+- Pilot card: step 0b added (A100 smoke test before any pilot run).

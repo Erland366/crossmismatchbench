@@ -46,6 +46,7 @@ claim is made from it.
 
 0. **Prerequisites.**
    - A100 inventory: drafted (`inventories/llama-3.1-8b/hf-a100.yaml`, same rules as the MI210 one; complete on a tiny CPU model, and the A100-MI210 pair compares all 452 steps, `tests/test_contract.py`). Still to do on the A100: `check_inventory.py --attn eager` and `--attn sdpa` with real weights, then `profile_kernels.py` for `hf-a100.kernels.json`.
+   - **0b. Smoke test on the A100 first** (as was done on the MI210): `run_workload.py` on 2 prompts with 16 tokens in generate and score mode, plus the inventory check, before any pilot run. The code has only ever run on CPU and ROCm.
    - Build the two prompt files: done (`workloads/e5/`, built by `scripts/build_prompts.py --n 32 --seed 0`). GSM8K prompts are one user message holding the question alone, with no added instruction or few-shot examples (decided 2026-10-11; revisit before the full benchmark). Prompt lengths with the Llama tokenizer: MMLU 33 to 424 tokens, GSM8K 61 to 143.
 1. **A100 eager, reference.** For each workload: `run_workload.py --role reference --mode generate --logit-prompts 0`, then `--mode score --continuations-from <that run> --logit-prompts 32`. The GSM8K score run also uses `--probe-prompts 4 --capture-steps all`.
 2. **A100 eager, self-repeat.** Step 1 again with `--role self_repeat`.
