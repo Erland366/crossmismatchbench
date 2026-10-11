@@ -46,17 +46,19 @@ class Workload:
 
 @dataclass(frozen=True)
 class Capture:
-    """What to record beyond top-K outputs, on the first `probe_prompts` prompts only.
+    """What to record beyond top-K outputs (Q55).
 
-    `steps` are site-list step ids whose output tensors are captured in score
-    mode (ADR 0010); an empty tuple captures none, and None captures every
-    step. `full_logits` saves the full-vocabulary logits of the probe prompts,
-    which the bitwise and value families need.
+    `logit_prompts`: the full-vocabulary logits of the first `logit_prompts`
+    prompts are saved; the bitwise and value families need them.
+    `probe_prompts`: on the first `probe_prompts` prompts, the output tensors of
+    `steps` (site-list step ids) are captured in score mode (ADR 0010); an empty
+    tuple captures none, and None captures every step. The two counts are
+    separate because step captures are about ten times larger than full logits.
     """
 
     probe_prompts: int = 0
     steps: tuple[str, ...] | None = ()
-    full_logits: bool = True
+    logit_prompts: int = 0
 
 
 @dataclass(frozen=True)

@@ -33,11 +33,11 @@ def reference_run(tmp_path):
     conts = json.loads(g_out.tokens.read_text())
     score = Workload("s", Track.TRAINING, Mode.SCORE, INPUTS, top_k_saved=5)
     sp = [PromptInput(p.id, p.input_ids, tuple(conts[p.id])) for p in PROMPTS]
-    s_out = HFExecutor(_model(), SETTINGS, None, ATTN).run(score, sp, Capture(probe_prompts=1), tmp_path / "ref")
+    s_out = HFExecutor(_model(), SETTINGS, None, ATTN).run(score, sp, Capture(probe_prompts=1, logit_prompts=1), tmp_path / "ref")
     env = environment()
     env["continuations_from"] = str(tmp_path / "gen")
     write_record(RunRecord("ref", RunRole.REFERENCE, "t", ModelSpec("tiny/llama", "abc"), stack, score,
-                           Capture(probe_prompts=1), (), env, s_out), tmp_path / "ref" / "record.json")
+                           Capture(probe_prompts=1, logit_prompts=1), (), env, s_out), tmp_path / "ref" / "record.json")
     return tmp_path / "ref", stack, sp
 
 
@@ -51,7 +51,7 @@ def test_swap_path_runs_every_step_on_the_reference_tokens(reference_run, tmp_pa
     swap = Swap("rocblas", SwapKind.LIBRARY, Side.TARGET, (Level.L1_KERNEL,),
                 components=(Component("gemm", "rocBLAS", "x"),))
     try:
-        runs = run_swap_path(ref, stack, [swap], lambda st: _model(), None, Capture(probe_prompts=1), tmp_path / "path")
+        runs = run_swap_path(ref, stack, [swap], lambda st: _model(), None, Capture(probe_prompts=1, logit_prompts=1), tmp_path / "path")
     finally:
         if torch.version.hip:
             torch.backends.cuda.preferred_blas_library("cublaslt")

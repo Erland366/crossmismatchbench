@@ -43,7 +43,7 @@ def setup(tmp_path_factory):
     base = ["--model-path", d / "model", "--model-id", "tiny/llama", "--revision", "abc123", "--vendor", "amd",
             "--device-name", "cpu", "--generation", "gen-a", "--setting", "dtype=bf16", "--component", "attention=eager:x",
             "--setting", "batch_size=1", "--setting", "kv_cache=false", "--prompts", d / "prompts.json",
-            "--device", "cpu"]
+            "--device", "cpu", "--logit-prompts", "2"]
     gen = ["--workload-name", "g", "--track", "inference", "--mode", "generate", "--max-new-tokens", "5"]
     run("scripts/run_workload.py", *base, *gen, "--run-dir", d / "gen-a", "--role", "reference")
     run("scripts/run_workload.py", *base, *gen, "--run-dir", d / "gen-b", "--role", "self_repeat")

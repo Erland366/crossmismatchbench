@@ -3,7 +3,7 @@
     python scripts/run_swap_path.py --reference runs/<ref score run> --start-run runs/<target score run> \
         --swaps swaps.json --kind matched [--cross-generation] --model-path <dir> \
         --sites sites/llama-3.1-8b.yaml --reference-inventory <yaml> --target-inventory <yaml> \
-        --probe-prompts 2 --out-dir runs/<path id>
+        --probe-prompts 2 --logit-prompts 64 --out-dir runs/<path id>
 
 The start stack is the stack of --start-run (its record). swaps.json is a list of
 {"name", "kind", "side": "target", "levels": [...], "components": [...]} (see
@@ -40,6 +40,7 @@ def main() -> int:
     ap.add_argument("--reference-inventory", required=True, type=Path)
     ap.add_argument("--target-inventory", required=True, type=Path)
     ap.add_argument("--probe-prompts", type=int, default=1)
+    ap.add_argument("--logit-prompts", type=int, required=True)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--out-dir", required=True, type=Path)
     args = ap.parse_args()
@@ -50,7 +51,7 @@ def main() -> int:
     inv = load_inventory(args.target_inventory, sites.n_layers)
     runs = run_swap_path(args.reference, stack_of(args.start_run), load_swaps(args.swaps),
                          lambda st: load_model(args.model_path, dict(st.settings), args.device, st.components), inv,
-                         Capture(probe_prompts=args.probe_prompts, steps=None), args.out_dir)
+                         Capture(probe_prompts=args.probe_prompts, steps=None, logit_prompts=args.logit_prompts), args.out_dir)
     summary = []
     for run in runs:
         out = args.out_dir / f"compare-{run.name}.json"

@@ -224,7 +224,7 @@ class HFExecutor:
             top[f"{key}/values"] = vals.cpu()
             top[f"{key}/argmax"] = logits.argmax(-1).cpu()
             top[f"{key}/top5"] = torch.topk(logits, 5, dim=-1).indices.cpu()
-            if is_probe and capture.full_logits:
+            if n < capture.logit_prompts:
                 probe[safe_key(p.id)] = logits.cpu()
         save_file(top, str(run_dir / "top_k.safetensors"))
         (run_dir / "inputs.json").write_text(json.dumps({"mode": workload.mode.value, "inputs": inputs}))

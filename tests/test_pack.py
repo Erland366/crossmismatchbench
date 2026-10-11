@@ -18,10 +18,10 @@ from test_hf import HF_INV
 def _run(tmp_path, vendor):
     wl = Workload("g", Track.INFERENCE, Mode.GENERATE, InputSet("synthetic", "none", "test", 1, "test"),
                   max_new_tokens=4, top_k_saved=5)
-    out = executor().run(wl, [PromptInput("p/1", (1, 2, 3))], Capture(probe_prompts=1), tmp_path / "run")
+    out = executor().run(wl, [PromptInput("p/1", (1, 2, 3))], Capture(probe_prompts=1, logit_prompts=1), tmp_path / "run")
     stack = Stack(vendor, "A100" if vendor is Vendor.NVIDIA else "MI210", "gen-a",
                   (Component("model_impl", "hf", "5.13.0"), Component("attention", "sdpa", "x")), SETTINGS)
-    rec = RunRecord("run", RunRole.REFERENCE, "t", ModelSpec("tiny/llama", "abc123"), stack, wl, Capture(probe_prompts=1),
+    rec = RunRecord("run", RunRole.REFERENCE, "t", ModelSpec("tiny/llama", "abc123"), stack, wl, Capture(probe_prompts=1, logit_prompts=1),
                     (), environment(), out)
     write_record(rec, out.run_dir / "record.json")
     return out.run_dir

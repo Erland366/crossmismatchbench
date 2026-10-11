@@ -7,12 +7,15 @@ Usage (score mode on reference continuations, capturing all steps on 2 probe pro
         --component gemm=hipBLASLt:<ver>:cuBLASLt --component model_impl=hf:5.13.0 --component attention=eager:2.7.1 \
         --setting dtype=bf16 --setting batch_size=1 --setting kv_cache=false \
         --workload-name smoke --track training --mode score --prompts prompts.json \
-        --continuations-from runs/<reference run> --probe-prompts 2 --capture-steps all \
+        --continuations-from runs/<reference run> --probe-prompts 2 --logit-prompts 64 --capture-steps all \
         --sites sites/llama-3.1-8b.yaml --inventory inventories/llama-3.1-8b/hf-mi210.yaml
 
-A prompts file is a JSON list of {"id", "input_ids"} or {"id", "text"}; text is
-tokenized with the model's tokenizer, add_special_tokens=True and no chat
-template. Every stack component and setting is given explicitly.
+A prompts file is a JSON list of {"id", "input_ids"}, {"id", "text"} or
+{"id", "messages"}. "text" is tokenized with add_special_tokens=True and no chat
+template (MMLU/ARC, Q59); "messages" goes through the tokenizer's chat template
+with the generation prompt added (GSM8K, MATH, HumanEval, safety, Q59). The
+token ids actually used are written to inputs.json. Every stack component and
+setting is given explicitly.
 """
 
 from __future__ import annotations
@@ -49,7 +52,16 @@ def load_prompts(path: Path, tokenizer, continuations: dict[str, list[int]] | No
     raw = json.loads(path.read_text())
     out = []
     for p in raw:
-        ids = p["input_ids"] if "input_ids" in p else tokenizer(p["text"], add_special_tokens=True)["input_ids"]
+        given = [k for k in ("input_ids", "text", "messages") if k in p]
+        if len(given) != 1:
+            raise SystemExit(f"prompt {p.get('id')!r} must have exactly one of input_ids, text, messages; got {given}")
+        if "input_ids" in p:
+            ids = p["input_ids"]
+        elif "text" in p:
+            ids = tokenizer(p["text"], add_special_tokens=True)["input_ids"]
+        else:
+            ids = tokenizer.apply_chat_template(p["messages"], add_generation_prompt=True, tokenize=True,
+                                                return_dict=True)["input_ids"]
         cont = ()
         if continuations is not None:
             if p["id"] not in continuations:
@@ -78,7 +90,8 @@ def main() -> int:
     ap.add_argument("--continuations-from", type=Path, help="run dir whose tokens.json gives score-mode continuations")
     ap.add_argument("--max-new-tokens", type=int, default=0)
     ap.add_argument("--top-k-saved", type=int, default=20)
-    ap.add_argument("--probe-prompts", type=int, default=0)
+    ap.add_argument("--probe-prompts", type=int, default=0, help="prompts with step captures")
+    ap.add_argument("--logit-prompts", type=int, required=True, help="prompts with full-vocabulary logits (Q55)")
     ap.add_argument("--capture-steps", default="none", help="none | all | comma-separated step ids")
     ap.add_argument("--sites", type=Path)
     ap.add_argument("--inventory", type=Path)
@@ -112,7 +125,7 @@ def main() -> int:
         sites = load_site_list(args.sites)
         inventory = load_inventory(args.inventory, sites.n_layers)
         inventory.validate_against(sites)
-    capture = Capture(probe_prompts=args.probe_prompts, steps=steps)
+    capture = Capture(probe_prompts=args.probe_prompts, steps=steps, logit_prompts=args.logit_prompts)
 
     started = datetime.now(timezone.utc).isoformat()
     outputs = HFExecutor(model, settings, inventory, stack.components).run(workload, prompts, capture, args.run_dir)
