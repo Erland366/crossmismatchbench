@@ -8,7 +8,8 @@ next is checking it on the A100 (step 0), which needs access to the A100 cluster
 **Progress:** MI210 generate runs done 2026-10-11 (`runs/e5/mi210/`, `scripts/e5/mi210.sh`); both self-repeats
 bit-identical. The A100 side uses `scripts/e5/a100.sh`; both sides use `--generation a100-mi210`. The MI210
 score runs wait for the A100 continuations. A rehearsal of the later steps on the MI210 alone is in
-`runs/e5-rehearsal-mi210/` (not pilot data; see WORKLOG). Q63 (GSM8K extraction and length) is open.
+`runs/e5-rehearsal-mi210/` (not pilot data; see WORKLOG). GSM8K prompt, extraction and length were settled by Q63/Q64; the MI210 GSM8K generate runs are
+`gen-gsm8k-answernumber-*` (the earlier ones are kept, superseded; see `runs/e5/mi210/NOTE-gsm8k.md`).
 
 ## Purpose
 
@@ -35,8 +36,8 @@ claim is made from it.
 | Batch size | 1 | Decided |
 | KV cache in generation | proposal: `false` (exact recompute, matching "no KV cache during evaluation" in ICLR) | Proposal |
 | TF32 / deterministic modes | off / off (torch defaults; recorded in `environment`) | Matches ICLR |
-| Prompts | Two workloads from the pinned revisions in `docs/WORKLOADS.md`. **MMLU:** 32 questions in the ICLR format (plain text ending in `Answer:`), one generated token, letter read from the full logits at that position. **GSM8K:** 32 questions with the chat template, generated. Proposal for selection: a seeded random sample (seed 0) of each test split | Format decided (Q59); counts and selection are a proposal |
-| Generation | greedy; `max_new_tokens` 1 for MMLU, 256 for GSM8K (proposal) | Proposal |
+| Prompts | Two workloads from the pinned revisions in `docs/WORKLOADS.md`. **MMLU:** 32 questions in the ICLR format (plain text ending in `Answer:`), one generated token, letter read from the full logits at that position. **GSM8K:** 32 questions with the chat template and the answer instruction (`workloads/e5/gsm8k32-answernumber.json`, Q63/Q64), generated. Proposal for selection: a seeded random sample (seed 0) of each test split | Format decided (Q59); counts and selection are a proposal |
+| Generation | greedy; `max_new_tokens` 1 for MMLU, 512 for GSM8K | Decided (Q63) |
 | Score mode | teacher-forced on the A100 continuations, on both sides | Decided (ADR 0010) |
 | Full logits / step captures | score runs: full logits on every prompt (`--logit-prompts 32` per workload; bf16, about 66 MB per GSM8K prompt at 256 tokens, negligible for MMLU); step captures on the first 4 GSM8K prompts (`--probe-prompts 4 --capture-steps all`, about 1.5 GB each). Generate runs save no full logits (`--logit-prompts 0`), since generate-mode comparisons use token agreement only | Decided, Q55 |
 | Self-repeats | one repeat of generate and score on each side | Decided (noise floor, Q20) |
