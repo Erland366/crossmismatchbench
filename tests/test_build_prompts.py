@@ -22,5 +22,7 @@ def test_build_keeps_sample_order_and_formats():
     rows = [{"question": f"q{i}", "choices": ["x", "y"], "answer": 1, "subject": "s"} for i in range(3)]
     out = build("mmlu", rows, [2, 0])
     assert [p["id"] for p in out] == ["mmlu/2", "mmlu/0"] and out[0]["answer"] == "B" and "messages" not in out[0]
-    g = build("gsm8k", [{"question": "q", "answer": "#### 5"}], [0])
+    g = build("gsm8k", [{"question": "q", "answer": "#### 5"}], [0], "none")
     assert g[0]["messages"] == [{"role": "user", "content": "q"}] and g[0]["answer"] == "5" and "text" not in g[0]
+    g = build("gsm8k", [{"question": "q", "answer": "#### 5"}], [0], "answer-line")
+    assert g[0]["messages"][0]["content"] == "q\n\nEnd your response with 'The answer is N'."

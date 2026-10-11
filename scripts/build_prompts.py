@@ -1,7 +1,8 @@
 """Build a prompts file for run_workload.py from a pinned dataset revision (E9, Q59).
 
     python scripts/build_prompts.py --dataset mmlu --n 32 --seed 0 --out workloads/e5/mmlu32.json
-    python scripts/build_prompts.py --dataset gsm8k --n 32 --seed 0 --out workloads/e5/gsm8k32.json
+    python scripts/build_prompts.py --dataset gsm8k --n 32 --seed 0 --gsm8k-instruction answer-line \
+        --out workloads/e5/gsm8k32-answerline.json
 
 The parquet file is fetched at the revision pinned in docs/WORKLOADS.md and its
 sha256 is checked against the hub's LFS hash, so a changed file fails loudly.
@@ -11,9 +12,10 @@ Questions are a seeded random sample of the test split, kept in sample order
 Formats (Q59):
 - mmlu: {"id", "text", "answer"}; text is the ICLR format, question, lettered
   choices, then "Answer:" (no chat template); answer is the gold letter.
-- gsm8k: {"id", "messages", "answer"}; one user message holding the question
-  alone, sent through the chat template by run_workload.py; answer is the gold
-  number after "####".
+- gsm8k: {"id", "messages", "answer"}; one user message, sent through the chat
+  template by run_workload.py; answer is the gold number after "####". The
+  message is the question alone (--gsm8k-instruction none, the first E5 runs) or
+  the question followed by ANSWER_LINE (answer-line, Q63), which tasks.py reads.
 A manifest (<out>.manifest.json) records the dataset, revision, file hash and seed.
 """
 
@@ -39,6 +41,7 @@ DATASETS = {
               "sha256": "ee7b8da9e381df27b9e3f7758a159ab2bdaa4dbaa910546cbbc47e0cb44e4f59"},
 }
 LETTERS = "ABCDE"
+GSM8K_INSTRUCTIONS = {"none": "", "answer-line": "\n\nEnd your response with 'The answer is N'."}  # Q63
 
 
 def mmlu_text(question: str, choices: list[str]) -> str:
@@ -52,7 +55,7 @@ def gsm8k_answer(solution: str) -> str:
     return solution.split("####")[1].strip().replace(",", "")
 
 
-def build(name: str, rows: list[dict], idx: list[int]) -> list[dict]:
+def build(name: str, rows: list[dict], idx: list[int], gsm8k_instruction: str | None = None) -> list[dict]:
     out = []
     for i in idx:
         r = rows[i]
@@ -60,7 +63,8 @@ def build(name: str, rows: list[dict], idx: list[int]) -> list[dict]:
             out.append({"id": f"mmlu/{i}", "text": mmlu_text(r["question"], list(r["choices"])),
                         "answer": LETTERS[r["answer"]], "subject": r["subject"]})
         else:
-            out.append({"id": f"gsm8k/{i}", "messages": [{"role": "user", "content": r["question"]}],
+            content = r["question"] + GSM8K_INSTRUCTIONS[gsm8k_instruction]
+            out.append({"id": f"gsm8k/{i}", "messages": [{"role": "user", "content": content}],
                         "answer": gsm8k_answer(r["answer"])})
     return out
 
@@ -71,10 +75,13 @@ def main() -> int:
     ap.add_argument("--n", required=True, type=int)
     ap.add_argument("--seed", required=True, type=int)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--gsm8k-instruction", choices=sorted(GSM8K_INSTRUCTIONS), help="required for gsm8k (Q63)")
     ap.add_argument("--cache-dir", type=Path, default=Path("data/hub-cache"))
     args = ap.parse_args()
     if args.out.exists():
         raise SystemExit(f"refusing to overwrite {args.out}")
+    if (args.dataset == "gsm8k") != (args.gsm8k_instruction is not None):
+        raise SystemExit("--gsm8k-instruction is required for gsm8k and only for gsm8k")
 
     d = DATASETS[args.dataset]
     path = Path(hf_hub_download(d["repo"], d["file"], repo_type="dataset", revision=d["revision"],
@@ -86,13 +93,13 @@ def main() -> int:
     if args.n > len(rows):
         raise SystemExit(f"--n {args.n} exceeds the {len(rows)} test rows")
     idx = random.Random(args.seed).sample(range(len(rows)), args.n)
-    prompts = build(args.dataset, rows, idx)
+    prompts = build(args.dataset, rows, idx, args.gsm8k_instruction)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(prompts, indent=1, ensure_ascii=False) + "\n")
     manifest = {"dataset": d["repo"], "revision": d["revision"], "file": d["file"], "sha256": digest,
                 "split_rows": len(rows), "n": args.n, "seed": args.seed, "sampler": "random.Random(seed).sample",
-                "row_indices": idx}
+                "row_indices": idx, "gsm8k_instruction": args.gsm8k_instruction}
     Path(f"{args.out}.manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
     print(f"wrote {len(prompts)} prompts to {args.out}")
     return 0

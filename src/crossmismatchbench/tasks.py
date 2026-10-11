@@ -4,8 +4,11 @@
   `Answer:` position, as in the ICLR accuracy stage (deadline_runs/olmoe_run.py).
   Read from a score run's full logits, row 0 (the last prompt position). MMLU
   questions always have four choices.
-- GSM8K: the last number in the decoded reply of a generate run, compared
-  numerically with the gold number.
+- GSM8K: the number after the last "The answer is" in the decoded reply of a
+  generate run (the prompt asks for that line, Q63), compared numerically with
+  the gold number. A reply without the line is wrong and marked
+  "no_answer_line". (The first E5 runs used the last number in the reply; it
+  picked a number other than the answer in 2 of 32 replies.)
 
 Results are written to <run>/task_scores.json, next to the run's record (records
 are write-once, so the scores are a separate file).
@@ -21,7 +24,7 @@ from typing import Any, Mapping, Sequence
 from .executor import safe_key
 
 MMLU_LETTERS = "ABCD"
-_NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
+_ANSWER_LINE = re.compile(r"The answer is\s*:?\s*\$?\s*(-?\d[\d,]*(?:\.\d+)?)", re.IGNORECASE)
 
 
 def mmlu_letter_ids(tokenizer) -> list[int]:
@@ -36,8 +39,8 @@ def mmlu_prediction(answer_row, letter_ids: Sequence[int]) -> str:
     return MMLU_LETTERS[int(cand.argmax())]
 
 
-def last_number(text: str) -> str | None:
-    found = _NUMBER.findall(text)
+def answer_line_number(text: str) -> str | None:
+    found = _ANSWER_LINE.findall(text)
     return found[-1].replace(",", "") if found else None
 
 
@@ -72,8 +75,9 @@ def score_gsm8k(run_dir: Path, prompts: Sequence[Mapping[str, Any]], tokenizer) 
     for p in prompts:
         if p["id"] not in tokens:
             raise KeyError(f"{p['id']}: no generated tokens in {path}")
-        pred = last_number(tokenizer.decode(tokens[p["id"]], skip_special_tokens=True))
-        out[p["id"]] = {"pred": pred, "gold": p["answer"], "correct": gsm8k_correct(pred, p["answer"])}
+        pred = answer_line_number(tokenizer.decode(tokens[p["id"]], skip_special_tokens=True))
+        out[p["id"]] = {"pred": pred, "gold": p["answer"], "correct": gsm8k_correct(pred, p["answer"]),
+                        "no_answer_line": pred is None}
     return out
 
 
