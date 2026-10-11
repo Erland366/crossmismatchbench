@@ -2,7 +2,7 @@
 
 Usage:
     python scripts/check_inventory.py --model-path <dir> --sites sites/llama-3.1-8b.yaml \
-        --inventory inventories/llama-3.1-8b/hf-mi210.yaml --device cuda:0 [--tokens 16]
+        --inventory inventories/llama-3.1-8b/hf-mi210.yaml --attn eager --device cuda:0 [--tokens 16]
 
 Exits non-zero, with the unmapped ops listed, when the inventory is incomplete.
 """
@@ -28,7 +28,7 @@ def main() -> int:
     ap.add_argument("--sites", required=True, type=Path)
     ap.add_argument("--inventory", required=True, type=Path)
     ap.add_argument("--device", required=True)
-    ap.add_argument("--attn", default="sdpa")
+    ap.add_argument("--attn", required=True, choices=["eager", "sdpa"])
     ap.add_argument("--experts", help="MoE only: HF experts implementation")
     ap.add_argument("--tokens", type=int, default=16)
     args = ap.parse_args()

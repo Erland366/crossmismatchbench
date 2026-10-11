@@ -158,3 +158,12 @@ def test_hidden_step_inside_a_layer_merges_with_its_consumer(tmp_path):
                                           for e in inv.entries))
     cs = {c.id: c for c in compared_sites(sites, inv, hidden_v)}
     assert cs["L0.attn.v..L0.attn.sdpa"].outputs == ("L0.attn.sdpa",)
+
+
+def test_e5_pair_compares_every_llama_step():
+    # E5 pilot failure condition: compared sites must cover all 452 steps, one site per step.
+    sites = load_site_list(ROOT / "sites" / "llama-3.1-8b.yaml")
+    a100 = load_inventory(HF_INV.with_name("hf-a100.yaml"), sites.n_layers)
+    mi210 = load_inventory(HF_INV, sites.n_layers)
+    got = compared_sites(sites, a100, mi210)
+    assert len(got) == len(sites.steps) == 452

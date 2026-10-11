@@ -25,9 +25,10 @@ def tiny_llama(attn: str = "sdpa"):
     return LlamaForCausalLM(cfg).to(torch.bfloat16).eval()
 
 
+@pytest.mark.parametrize("inventory", [HF_INV, HF_INV.with_name("hf-a100.yaml")])
 @pytest.mark.parametrize("attn", ["sdpa", "eager"])
-def test_hf_inventory_complete_on_tiny_llama(attn):
-    inv = load_inventory(HF_INV, 2)
+def test_hf_inventory_complete_on_tiny_llama(attn, inventory):
+    inv = load_inventory(inventory, 2)
     rep = HFInventoryChecker(tiny_llama(attn), torch.randint(0, 97, (1, 7))).check(inv)
     assert rep.complete, (rep.unmapped, rep.unused_entries)
 

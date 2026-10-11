@@ -1,0 +1,132 @@
+# Operator inventory: HF Transformers Llama-3.1-8B on A100 (ADR 0010), the E5 reference side.
+# DRAFT, NOT YET CHECKED ON AN A100. Drafted 2026-10-11 from hf-mi210.yaml: every rule matches
+# by module scope, so the content is expected to be identical. Under sdpa the A100 dispatches
+# to a different fused kernel than the MI210; the attention entry matches every op inside the
+# attention scope, so this should still be complete. Pilot step 0: run
+#   scripts/check_inventory.py --inventory inventories/llama-3.1-8b/hf-a100.yaml --attn eager
+#   scripts/check_inventory.py --inventory inventories/llama-3.1-8b/hf-a100.yaml --attn sdpa
+# on the A100, then scripts/profile_kernels.py for hf-a100.kernels.json, and remove this note.
+# Checked complete on CPU with a tiny config by tests/test_hf.py.
+model: llama-3.1-8b
+implementation: hf-transformers==5.13.0
+stack_device: A100
+
+value_preserving: [view, _unsafe_view, t, transpose, slice, select, unsqueeze, squeeze, expand,
+                   clone, lift_fresh, scalar_tensor, permute, alias, detach, contiguous,
+                   "model:where"]
+
+entries:
+  - impl_op: model.embed_tokens
+    covers: [embed]
+    capturable: true
+    format: bf16
+    match: {scope: model.embed_tokens, ops: "*"}
+    capture: {hook: output, module: model.embed_tokens}
+  - impl_op: model.rotary_emb
+    covers: [rope_table]
+    capturable: true
+    format: fp32 compute, cast to bf16
+    match: {scope: model.rotary_emb, ops: "*"}
+    capture: {hook: output, module: model.rotary_emb}
+
+layer_entries:
+  - impl_op: "model.layers.{i}.input_layernorm"
+    covers: ["L{i}.attn_norm"]
+    capturable: true
+    format: fp32 compute, cast to bf16
+    match: {scope: "model.layers.{i}.input_layernorm", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.input_layernorm"}
+  - impl_op: "model.layers.{i}.self_attn.q_proj"
+    covers: ["L{i}.attn.q"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.self_attn.q_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.self_attn.q_proj"}
+  - impl_op: "model.layers.{i}.self_attn.k_proj"
+    covers: ["L{i}.attn.k"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.self_attn.k_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.self_attn.k_proj"}
+  - impl_op: "model.layers.{i}.self_attn.v_proj"
+    covers: ["L{i}.attn.v"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.self_attn.v_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.self_attn.v_proj"}
+  - impl_op: "model.layers.{i}.self_attn:apply_rotary_pos_emb"
+    covers: ["L{i}.attn.rope"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.self_attn", ops: [mul, add, neg, cat]}
+    capture: {hook: attention_qk, module: "model.layers.{i}.self_attn"}
+  - impl_op: "model.layers.{i}.self_attn.attention"
+    covers: ["L{i}.attn.sdpa"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.self_attn.attention", ops: "*"}
+    capture: {hook: attention_out, module: "model.layers.{i}.self_attn"}
+  - impl_op: "model.layers.{i}.self_attn.o_proj"
+    covers: ["L{i}.attn.o"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.self_attn.o_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.self_attn.o_proj"}
+  - impl_op: "model.layers.{i}:residual_add_0"
+    covers: ["L{i}.attn_residual"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}", ops: [add], occurrence: 0}
+    capture: {hook: input, module: "model.layers.{i}.post_attention_layernorm"}
+  - impl_op: "model.layers.{i}.post_attention_layernorm"
+    covers: ["L{i}.mlp_norm"]
+    capturable: true
+    format: fp32 compute, cast to bf16
+    match: {scope: "model.layers.{i}.post_attention_layernorm", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.post_attention_layernorm"}
+  - impl_op: "model.layers.{i}.mlp.gate_proj"
+    covers: ["L{i}.mlp.gate"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.mlp.gate_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.mlp.gate_proj"}
+  - impl_op: "model.layers.{i}.mlp.up_proj"
+    covers: ["L{i}.mlp.up"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.mlp.up_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.mlp.up_proj"}
+  - impl_op: "model.layers.{i}.mlp:silu_mul"
+    covers: ["L{i}.mlp.act"]
+    capturable: true
+    format: bf16
+    match:
+      - {scope: "model.layers.{i}.mlp.act_fn", ops: "*"}
+      - {scope: "model.layers.{i}.mlp", ops: [mul]}
+    capture: {hook: input, module: "model.layers.{i}.mlp.down_proj"}
+  - impl_op: "model.layers.{i}.mlp.down_proj"
+    covers: ["L{i}.mlp.down"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}.mlp.down_proj", ops: "*"}
+    capture: {hook: output, module: "model.layers.{i}.mlp.down_proj"}
+  - impl_op: "model.layers.{i}:residual_add_1"
+    covers: ["L{i}.mlp_residual"]
+    capturable: true
+    format: bf16
+    match: {scope: "model.layers.{i}", ops: [add], occurrence: 1}
+    capture: {hook: output, module: "model.layers.{i}"}
+
+final_entries:
+  - impl_op: model.norm
+    covers: [final_norm]
+    capturable: true
+    format: fp32 compute, cast to bf16
+    match: {scope: model.norm, ops: "*"}
+    capture: {hook: output, module: model.norm}
+  - impl_op: lm_head
+    covers: [lm_head]
+    capturable: true
+    format: bf16
+    match: {scope: lm_head, ops: "*"}
+    capture: {hook: output, module: lm_head}

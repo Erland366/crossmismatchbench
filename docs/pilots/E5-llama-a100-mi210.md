@@ -2,8 +2,8 @@
 
 **Status: APPROVED 2026-10-11 by Erland, including every proposal in the table.** Nothing has run yet.
 The prompt files are built: `workloads/e5/mmlu32.json` and `workloads/e5/gsm8k32.json`
-(`scripts/build_prompts.py`, seed 0, manifests alongside). Next: the A100 inventory
-(step 0), which needs access to the A100 cluster.
+(`scripts/build_prompts.py`, seed 0, manifests alongside). The A100 inventory is drafted;
+next is checking it on the A100 (step 0), which needs access to the A100 cluster.
 
 ## Purpose
 
@@ -40,8 +40,8 @@ claim is made from it.
 ## Runs
 
 0. **Prerequisites.**
-   - Write the A100 inventory (`inventories/llama-3.1-8b/hf-a100.yaml`; only the MI210 one exists) and pass `check_inventory.py` on the A100 for `eager` and `sdpa`.
-   - Build the two prompt files: done (`workloads/e5/`, built by `scripts/build_prompts.py --n 32 --seed 0`). GSM8K prompts are one user message holding the question alone, with no added instruction or few-shot examples. Prompt lengths with the Llama tokenizer: MMLU 33 to 424 tokens, GSM8K 61 to 143.
+   - A100 inventory: drafted (`inventories/llama-3.1-8b/hf-a100.yaml`, same rules as the MI210 one; complete on a tiny CPU model, and the A100-MI210 pair compares all 452 steps, `tests/test_contract.py`). Still to do on the A100: `check_inventory.py --attn eager` and `--attn sdpa` with real weights, then `profile_kernels.py` for `hf-a100.kernels.json`.
+   - Build the two prompt files: done (`workloads/e5/`, built by `scripts/build_prompts.py --n 32 --seed 0`). GSM8K prompts are one user message holding the question alone, with no added instruction or few-shot examples (decided 2026-10-11; revisit before the full benchmark). Prompt lengths with the Llama tokenizer: MMLU 33 to 424 tokens, GSM8K 61 to 143.
 1. **A100 eager, reference.** For each workload: `run_workload.py --role reference --mode generate --logit-prompts 0`, then `--mode score --continuations-from <that run> --logit-prompts 32`. The GSM8K score run also uses `--probe-prompts 4 --capture-steps all`.
 2. **A100 eager, self-repeat.** Step 1 again with `--role self_repeat`.
 3. **A100 SDPA, for the pack (Q56b).** Score runs only, with `--component attention=sdpa`, on the step 1 continuations and with the same captures.

@@ -1,9 +1,9 @@
 # Operator inventory: HF Transformers Llama-3.1-8B on MI210 (ADR 0010, Q50-Q53).
 # Match and capture rules are HF-specific; see src/crossmismatchbench/hf.py.
 # Checked complete by tests/test_hf.py (tiny config, CPU) and scripts/check_inventory.py
-# (real weights). Kernel names are filled from a profiled run (not yet done).
+# (real weights, eager and sdpa). Kernels per entry: hf-mi210.kernels.json.
 model: llama-3.1-8b
-implementation: hf-transformers==5.13.0 attn=sdpa
+implementation: hf-transformers==5.13.0
 stack_device: MI210
 
 value_preserving: [view, _unsafe_view, t, transpose, slice, select, unsqueeze, squeeze, expand,
