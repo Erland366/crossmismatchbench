@@ -28,29 +28,37 @@ claim is made from it.
 | Batch size | 1 | Decided |
 | KV cache in generation | proposal: `false` (exact recompute, matching "no KV cache during evaluation" in ICLR) | Proposal |
 | TF32 / deterministic modes | off / off (torch defaults; recorded in `environment`) | Matches ICLR |
-| Prompts | 32 MMLU (ICLR format, plain text ending in `Answer:`, letter read from the logits at that position) + 32 GSM8K (chat template, generated) from the pinned revisions in `docs/WORKLOADS.md`. Counts are a proposal | Format decided, Q59 |
-| Generation | greedy, `max_new_tokens` proposal 256 | Proposal |
+| Prompts | Two workloads from the pinned revisions in `docs/WORKLOADS.md`. **MMLU:** 32 questions in the ICLR format (plain text ending in `Answer:`), one generated token, letter read from the full logits at that position. **GSM8K:** 32 questions with the chat template, generated. Proposal for selection: a seeded random sample (seed 0) of each test split | Format decided (Q59); counts and selection are a proposal |
+| Generation | greedy; `max_new_tokens` 1 for MMLU, 256 for GSM8K (proposal) | Proposal |
 | Score mode | teacher-forced on the A100 continuations, on both sides | Decided (ADR 0010) |
-| Full logits / step captures | full logits on all 64 prompts (`--logit-prompts 64`, about 130 MB per GSM8K prompt at 256 tokens); step captures on the first 4 GSM8K prompts (about 1.5 GB each) | Decided, Q55 |
+| Full logits / step captures | score runs: full logits on every prompt (`--logit-prompts 32` per workload; bf16, about 66 MB per GSM8K prompt at 256 tokens, negligible for MMLU); step captures on the first 4 GSM8K prompts (`--probe-prompts 4 --capture-steps all`, about 1.5 GB each). Generate runs save no full logits (`--logit-prompts 0`), since generate-mode comparisons use token agreement only | Decided, Q55 |
 | Self-repeats | one repeat of generate and score on each side | Decided (noise floor, Q20) |
 | Replay | `scripts/replay_local.py` on the MI210, using the A100 captures | Decided |
 
 ## Runs
 
-1. A100: `run_workload.py --role reference --mode generate`, then `--mode score --continuations-from <that run> --capture-steps all`.
-2. A100: the same again with `--role self_repeat`.
-3. MI210: steps 1 and 2 with `--role target` / `self_repeat`, using the A100 generate run as the continuation source.
-4. Build the A100 reference pack (`pack.build_pack`), copy it to the MI210 side, and run `verify_pack`.
-5. `compare_runs.py`: once as `--kind matched` (A100 vs MI210), and as `self_repeat` for each side.
-6. `replay_local.py` on the MI210 against the A100 score run.
+0. **Prerequisites.**
+   - Write the A100 inventory (`inventories/llama-3.1-8b/hf-a100.yaml`; only the MI210 one exists) and pass `check_inventory.py` on the A100 for `eager` and `sdpa`.
+   - Build the two prompt files: `mmlu32.json` with `{"id", "text"}` entries and `gsm8k32.json` with `{"id", "messages"}` entries. The builder script is not written yet.
+1. **A100 eager, reference.** For each workload: `run_workload.py --role reference --mode generate --logit-prompts 0`, then `--mode score --continuations-from <that run> --logit-prompts 32`. The GSM8K score run also uses `--probe-prompts 4 --capture-steps all`.
+2. **A100 eager, self-repeat.** Step 1 again with `--role self_repeat`.
+3. **A100 SDPA, for the pack (Q56b).** Score runs only, with `--component attention=sdpa`, on the step 1 continuations and with the same captures.
+4. **MI210 eager.**
+   - Generate runs as `target` and `self_repeat`. Each side follows its own continuation; these runs give rollout and token agreement only.
+   - Score runs as `target` and `self_repeat` on the A100 continuations from step 1.
+5. **Pack.** Build the A100 reference pack (`pack.build_pack`) from steps 1 and 3, copy it to the MI210 side, and run `verify_pack`.
+6. **Compare.** Run `compare_runs.py` for each workload and mode:
+   - once as `--kind matched` (A100 eager vs MI210 eager);
+   - as `self_repeat` for each side.
+7. **Replay.** Run `replay_local.py` on the MI210 against the A100 GSM8K score run.
 
 ## Cost estimate
 
 The MI210 smoke test (2 prompts, 16 tokens) took about 22 s per run, including
-model loading. The proposal (64 prompts × 256 tokens, no KV cache) is about
-16K forward passes per generate run, so roughly 1 to 2 GPU-hours per side,
-plus a few minutes per score run. Storage is dominated by the captures: about
-6 GB for 4 probe prompts per score run.
+model loading.
+- **Generation:** GSM8K (32 prompts × 256 tokens, no KV cache) is about 8K forward passes per generate run, roughly 0.5 to 1 GPU-hour per run. MMLU is 32 forward passes.
+- **Runs:** each side makes two generate runs (reference or target, plus a self-repeat), so roughly 1 to 2 GPU-hours per side. Score runs take a few minutes each.
+- **Storage per GSM8K score run:** about 2 GB of full logits plus about 6 GB of step captures. With five such runs (A100 eager ×2, A100 SDPA, MI210 ×2), that is about 40 GB in total.
 
 ## Attribution limit
 
