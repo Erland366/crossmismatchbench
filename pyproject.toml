@@ -9,6 +9,7 @@ dependencies = ["pyyaml>=6", "numpy>=1.26"]
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 hf = ["transformers==5.13.0", "safetensors>=0.4"]
+data = ["pyarrow>=15", "huggingface_hub>=1.0"]
 
 [build-system]
 requires = ["hatchling"]

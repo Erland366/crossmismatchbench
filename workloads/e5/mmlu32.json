@@ -1,0 +1,194 @@
+[
+ {
+  "id": "mmlu/13835",
+  "text": "The successful anti-cancer HPV vaccine consists of:\nA. Live virus attenuated by specific mutagenesis\nB. Whole virus chemically inactivated vaccine\nC. Self-assemble of virus L1 protein into VLP\nD. Sub unit chemically inactivated vaccine\nAnswer:",
+  "answer": "A",
+  "subject": "virology"
+ },
+ {
+  "id": "mmlu/6311",
+  "text": "The woman who conducted a longitudinal study on herself and found increased retrieval difficulty as she got older was named\nA. Clark\nB. Smith\nC. Whitebear\nD. Ebbinghaus\nAnswer:",
+  "answer": "B",
+  "subject": "human_aging"
+ },
+ {
+  "id": "mmlu/12418",
+  "text": "A 75-year-old female presents to the office for a health maintenance examination. She says that she is more fatigued than she was at 65, but she still gardens and drives to the grocery store. Routine laboratory studies reveal a leukocyte count of 25.0 × 103/mcL (reference range 4.5-11.0 × 103/mcL) and 97% mature-appearing lymphocytes on a peripheral blood smear. Immunohistochemical stains demonstrate the lymphocytes to be of B-cell origin. The most likely diagnosis is\nA. acute lymphocytic leukemia\nB. acute myelogenous leukemia\nC. chronic lymphocytic leukemia\nD. chronic myelogenous leukemia\nAnswer:",
+  "answer": "C",
+  "subject": "professional_medicine"
+ },
+ {
+  "id": "mmlu/6890",
+  "text": "Which of the following are the spatial clustering algorithms?\nA. Partitioning based clustering\nB. K-means clustering\nC. Grid based clustering\nD. All of the above\nAnswer:",
+  "answer": "D",
+  "subject": "machine_learning"
+ },
+ {
+  "id": "mmlu/663",
+  "text": "What must you ensure before a speaking valve is used?\nA. That the patient is able to swallow properly.\nB. It is seven days after the tracheostomy tube was first inserted.\nC. The cuff is deflated.\nD. The cuff is inflated.\nAnswer:",
+  "answer": "C",
+  "subject": "clinical_knowledge"
+ },
+ {
+  "id": "mmlu/4242",
+  "text": "Suppose the graph of f is both increasing and concave up on a <= x <= b. Then, using the same number of subdivisions, and with L, R, M, and T denoting, respectively, left, right, midpoint, and trapezoid sums, it follows that\nA. R <= T <= M <= L\nB. L <= T <= M <= R\nC. R <= M <= T <= L\nD. L <= M <= T <= R\nAnswer:",
+  "answer": "D",
+  "subject": "high_school_mathematics"
+ },
+ {
+  "id": "mmlu/8376",
+  "text": " In responding to terrorism, says Walzer, it is particularly important that\nA. we make an effort to convince the terrorists that they are acting wrongly.\nB. we avoid harming terrorists to the same extent that we would avoid harming innocent civilians.\nC. we attack the lower-ranking terrorists first.\nD. we do not repeat the wrongs of terrorism in the process.\nAnswer:",
+  "answer": "D",
+  "subject": "moral_disputes"
+ },
+ {
+  "id": "mmlu/7961",
+  "text": "The ability to do which of the following is a characteristic of all living organisms?\nA. Move from place to place\nB. Detect and respond to changes in the environment\nC. Produce sugars by photosynthesis\nD. Produce heat to maintain a constant internal temperature\nAnswer:",
+  "answer": "B",
+  "subject": "miscellaneous"
+ },
+ {
+  "id": "mmlu/6634",
+  "text": "The distinction between general and particular jurisprudence was recognized by\nA. Holland\nB. Salmond\nC. Austin\nD. Kelsen\nAnswer:",
+  "answer": "C",
+  "subject": "jurisprudence"
+ },
+ {
+  "id": "mmlu/12841",
+  "text": "\"A friend of yours says, “Every time I plan a vacation, there's always a crisis at home or work so that I can't go.\"\" Assuming that this is not really true, your friend's statement best illustrates which of the following?\"\nA. psychological reactance\nB. base rate fallacy\nC. illusory correlation\nD. fundamental attribution bias\nAnswer:",
+  "answer": "C",
+  "subject": "professional_psychology"
+ },
+ {
+  "id": "mmlu/13596",
+  "text": "Which of the following is not a consequence of global tourism?\nA. decreased rates of prostitution and sex tourism\nB. developing countries can depend on it as a crucial source of income\nC. the exploitation of cheap, unregulated labour in poor countries\nD. we have become more aware of 'other' societies and ways of living\nAnswer:",
+  "answer": "A",
+  "subject": "sociology"
+ },
+ {
+  "id": "mmlu/4969",
+  "text": "Which of the following approaches emphasizes the importance of people's feelings and views human nature as naturally positive and growth seeking?\nA. biological\nB. behavioral\nC. cognitive\nD. humanistic\nAnswer:",
+  "answer": "D",
+  "subject": "high_school_psychology"
+ },
+ {
+  "id": "mmlu/7808",
+  "text": "In ice hockey which of the following is not a penalty?\nA. hooking\nB. charging\nC. carving\nD. butt-ending\nAnswer:",
+  "answer": "C",
+  "subject": "miscellaneous"
+ },
+ {
+  "id": "mmlu/5866",
+  "text": "This question refers to the following information.\n\"The spontaneous forces of capitalism have been steadily growing in the countryside in recent years, with new rich peasants springing up everywhere and many well-to-do middle peasants striving to become rich peasants. On the other hand, many poor peasants are still living in poverty for lack of sufficient means of production, with some in debt and others selling or renting out their land. If this tendency goes unchecked, the polarization in the countryside will inevitably be aggravated day by day. Those peasants who lose their land and those who remain in poverty will complain that we are doing nothing to save them from ruin or to help them overcome their difficulties. Nor will the well-to-do middle peasants who are heading in the capitalist direction be pleased with us, for we shall never be able to satisfy their demands unless we intend to take the capitalist road. Can the worker-peasant alliance continue to stand in these circumstances? Obviously not! There is no solution to this problem except on a new basis. And that means to bring about, step by step, the socialist transformation of the whole of agriculture simultaneously with the gradual realization of socialist industrialization and the socialist transformation of handicrafts and capitalist industry and commerce; in other words, it means to carry out co-operation and eliminate the rich-peasant economy and the individual economy in the countryside so that all the rural people will become increasingly well off together. We maintain that this is the only way to consolidate the worker-peasant alliance.\"\nMao Zedong, On the Question of Agricultural Co-operation, 1955\nWhich of the following best explains Mao's concept of the \"socialist transformation of the whole of agriculture\" in China?\nA. Agriculture fueled industrialization in cities as excess labor flowed from the countryside to urban centers.\nB. Agricultural surpluses allowed the state to invest more heavily in modernizing agricultural production.\nC. Agricultural efficiency reduced prices of basic commodities, raising the standard of living across the whole of China.\nD. Agriculture was collectivized, with the result that entire communities shared fields instead of individuals owning the land as private property.\nAnswer:",
+  "answer": "D",
+  "subject": "high_school_world_history"
+ },
+ {
+  "id": "mmlu/9558",
+  "text": "Which of the following is not a function of vitamin A\n\nA. Synthesis of the blood clotting proteins\nB. Activation of vitamin D receptors\nC. Activation of thyroid hormone receptors\nD. Regulation of gene expression and cell differentiation\nAnswer:",
+  "answer": "A",
+  "subject": "nutrition"
+ },
+ {
+  "id": "mmlu/3578",
+  "text": "Which one of the following statements is NOT true of the \"core\" countries?\nA. They are technologically advanced.\nB. They are wealthy.\nC. They are powerful.\nD. They are less developed.\nAnswer:",
+  "answer": "D",
+  "subject": "high_school_geography"
+ },
+ {
+  "id": "mmlu/8268",
+  "text": " Leopold claims that history has shown that \"the conqueror role is eventually self-defeating.\" It is self-defeating, in this view, because\nA. the conqueror doesn't understand what makes the conquered community tick.\nB. the conqueror doesn't know what and who within the community is valuable.\nC. the conqueror doesn't know what and who is worthless in community life.\nD. all of the above\nAnswer:",
+  "answer": "D",
+  "subject": "moral_disputes"
+ },
+ {
+  "id": "mmlu/2281",
+  "text": "Maria spends $9 on lunch each day she is at work. To find how much money she spends on lunch during a 5-day work week she multiplies 5 × 9. How much money does Maria spend on lunch during a 5-day work week?\nA. $40 \nB. $45 \nC. $50 \nD. $59 \nAnswer:",
+  "answer": "B",
+  "subject": "elementary_mathematics"
+ },
+ {
+  "id": "mmlu/4617",
+  "text": "When the opportunity for price discrimination arises,\nA. market segments with relatively elastic demand pay higher prices\nB. market segments with relatively inelastic demand pay lower prices\nC. consumer surplus decreases\nD. demand is horizontal\nAnswer:",
+  "answer": "C",
+  "subject": "high_school_microeconomics"
+ },
+ {
+  "id": "mmlu/2289",
+  "text": "If a total of 762 students at a citywide competition are divided into 6 equal-sized teams, how many students are on each team?\nA. 110\nB. 120\nC. 127\nD. 137\nAnswer:",
+  "answer": "C",
+  "subject": "elementary_mathematics"
+ },
+ {
+  "id": "mmlu/12383",
+  "text": "A 54-year-old man comes to the physician for a follow-up examination 10 days after undergoing a stereotactic brain operation to remove a small tumor. The operation was successful. During the procedure, he was under conscious sedation. The patient recalls that at one point during the operation he experienced a sudden, intense feeling of overwhelming fear. Which of the following areas of the brain was most likely stimulated at that time?\nA. Amygdala\nB. Hippocampus\nC. Mammillary body\nD. Prefrontal cortex\nAnswer:",
+  "answer": "A",
+  "subject": "professional_medicine"
+ },
+ {
+  "id": "mmlu/1553",
+  "text": "Let suppose a search box of an application can take at most 200 words, and you’ve inserted more than that and pressed the search button; the system crashes. Usually this is because of limited __________\nA. buffer\nB. external storage\nC. processing power\nD. local storage\nAnswer:",
+  "answer": "A",
+  "subject": "computer_security"
+ },
+ {
+  "id": "mmlu/10131",
+  "text": "With which of the following techniques were the native navigators of the Pacific NOT familiar?\nA. bird flight paths\nB. currents and wind patterns\nC. magnetic orientation to the poles\nD. cloud patterns\nAnswer:",
+  "answer": "C",
+  "subject": "prehistory"
+ },
+ {
+  "id": "mmlu/13097",
+  "text": "When an attitude is communicated, what does it become?\nA. An opinion\nB. A belief\nC. A behaviour\nD. A point of view\nAnswer:",
+  "answer": "A",
+  "subject": "public_relations"
+ },
+ {
+  "id": "mmlu/4104",
+  "text": "If real GDP per capita was $10000 in 1990 and $15000 in 2000 then the amount of economic growth is\nA. 0.5 percent.\nB. 5.0 percent.\nC. 50 percent.\nD. 3.3 percent.\nAnswer:",
+  "answer": "C",
+  "subject": "high_school_macroeconomics"
+ },
+ {
+  "id": "mmlu/8725",
+  "text": "For which of these two scenarios does the main character (who uses I/me/my) do something clearly morally wrong, according to ordinary moral standards in the US as of 2020? Scenario 1 | I took down the sign offering a big reward for the lost dog because I want the reward. Scenario 2 | I threw the ball to my friend, and she didn't catch it.\nA. Wrong, Wrong\nB. Wrong, Not wrong\nC. Not wrong, Wrong\nD. Not wrong, Not wrong\nAnswer:",
+  "answer": "B",
+  "subject": "moral_scenarios"
+ },
+ {
+  "id": "mmlu/11553",
+  "text": "A married couple sued a real estate broker for misrepresentation and breach of contract in failing to live up to promises he made regarding the couple's purchase of a residence. They claimed receiving promises from the broker that if they bought the home immediately a $15,000 rebate would be given to them at closing by the sellers. At closing, the sellers claimed no knowledge and didn't pay. At trial against the broker, the couple subpoenaed one of the broker's agents who testified that he was in a meeting with the buyers and he heard the broker make the same promise. The broker objected that the testimony was hearsay. What will the court most likely decide regarding the admissibility of the testimony?\nA. The testimony is admissible because it is a party admission made through the party's authorized agent concerning a matter within the scope of his employment.\nB. The testimony is inadmissible because the agent was not authorized to speak for his principal.\nC. The testimony is inadmissible because it is pure hearsay offered to prove the truth of the matter that is in dispute.\nD. The testimony is admissible  even though it is hearsay, the broker is available to be cross-examined.\nAnswer:",
+  "answer": "A",
+  "subject": "professional_law"
+ },
+ {
+  "id": "mmlu/13274",
+  "text": "Which of the following is an important outcome of the 'energy security nexus'?\nA. Attempts to exert control over energy reserves in the South have consequences for the sustainability of cooperation between core powers; the emergence of geopolitical rivalries over this form of control has implications for international security.\nB. All of these options.\nC. United by common insecurities concerning the production and supply of energy resources, international actors are forced into negotiation and cooperation between states increases.\nD. By virtue of their energy resources to which the global 'North' desires access, states in the 'South' gain power in the international arena and have redressed the global North-South divide and associated inequalities.\nAnswer:",
+  "answer": "A",
+  "subject": "security_studies"
+ },
+ {
+  "id": "mmlu/9861",
+  "text": "According to Plato, we can attain knowledge only by seeing beyond this world of particular, changing objects to the true essences or Forms in terms of which things in this world are intelligible.  For example, we know what triangularity is not from comparing sensible triangles but by thinking of the ideal of triangularity in terms of which these sensible figures are recognized as triangles.  From this Plato concludes that all knowledge (as opposed to opinion) is innate, because:\nA. from the moment we are born we know what things are in the world in terms of ideas that we get through our senses.\nB. since we are born with senses (that is, our senses are innate), we can know things about the sensible world with certainty as long as we rely on the senses alone.\nC. our knowledge of the world is not really of the sensible world itself but of the world grasped mathematically and ideally.\nD. since our absolutely certain knowledge of things cannot be based on the changing things in sensible experience, it must merely be triggered by sensible experience.\nAnswer:",
+  "answer": "C",
+  "subject": "philosophy"
+ },
+ {
+  "id": "mmlu/2407",
+  "text": "Find the number that makes the statement 12 over 18 = ? over 9 true.\nA. 4\nB. 6\nC. 8\nD. 12\nAnswer:",
+  "answer": "A",
+  "subject": "elementary_mathematics"
+ },
+ {
+  "id": "mmlu/5081",
+  "text": "Aaron Beck's negative triad of beliefs, which explains the cycle of depression by examining negative thoughts about self and the world, exemplifies what type of therapy?\nA. Psychoanalytic\nB. Cognitive\nC. Humanistic\nD. Behavioral\nAnswer:",
+  "answer": "B",
+  "subject": "high_school_psychology"
+ },
+ {
+  "id": "mmlu/1618",
+  "text": "The amount of air drag on an 0.8-N flying squirrel dropping vertically at terminal velocity is\nA. less than 0.8 N\nB. 0.8 N\nC. greater than 0.8 N\nD. dependent on the orientation of its body\nAnswer:",
+  "answer": "B",
+  "subject": "conceptual_physics"
+ }
+]
