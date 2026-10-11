@@ -5,6 +5,11 @@ The prompt files are built: `workloads/e5/mmlu32.json` and `workloads/e5/gsm8k32
 (`scripts/build_prompts.py`, seed 0, manifests alongside). The A100 inventory is drafted;
 next is checking it on the A100 (step 0), which needs access to the A100 cluster.
 
+**Progress:** MI210 generate runs done 2026-10-11 (`runs/e5/mi210/`, `scripts/e5/mi210.sh`); both self-repeats
+bit-identical. The A100 side uses `scripts/e5/a100.sh`; both sides use `--generation a100-mi210`. The MI210
+score runs wait for the A100 continuations. A rehearsal of the later steps on the MI210 alone is in
+`runs/e5-rehearsal-mi210/` (not pilot data; see WORKLOG). Q63 (GSM8K extraction and length) is open.
+
 ## Purpose
 
 This is a bounded pilot of the full pipeline on one matched pair:

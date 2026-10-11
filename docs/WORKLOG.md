@@ -71,3 +71,35 @@ choices. All commits are on `master` (no remote).
 - Settle the open choices Q54 to Q61 (`docs/OPEN_QUESTIONS.md`).
 - Sign off contract v0 (S1) with Ryaas.
 - E13 citation and paper figures: arXiv is blocked by the cluster proxy, so they need checking from another machine.
+
+## 2026-10-11 (day): Q54-Q62 decided, E5 approved, MI210 side of E5 run
+
+### Decisions (by Erland)
+Q54-Q62 decided (see OPEN_QUESTIONS); the top-down story confirmed, with "operator alone vs end-to-end effect" as a result inside it (ADR 0008 note); E5 pilot card approved including its proposals; GSM8K prompts are the bare question; the MI210 rehearsal was approved as a tooling check only.
+
+### Built
+- `scripts/build_prompts.py`: pinned dataset file (hash-checked), seeded sample, manifest. `workloads/e5/{mmlu32,gsm8k32}.json` (seed 0).
+- Full logits and step captures on separate prompt counts (`--logit-prompts`, Q55); chat-template prompts (`{"id", "messages"}`, Q59); run records name the dataset, revision and seed from the prompt manifest.
+- `inventories/llama-3.1-8b/hf-a100.yaml`: draft, same rules as the MI210 one, unchecked on an A100. The A100-MI210 pair compares all 452 steps.
+- Task scoring (`tasks.py`, `scripts/score_tasks.py`): MMLU by the ICLR letter rule, GSM8K by the last number; `compare_runs.py` adds the task family (accuracy and flips).
+- `scripts/e5/mi210.sh` (used) and `scripts/e5/a100.sh` (not yet run; its stack validates as a matched pair against the recorded MI210 stack).
+
+### E5 runs on the MI210 (pilot data, `runs/e5/mi210/`)
+Generate runs, target and self-repeat on the same GPU: MMLU (GPU 1, 24 s per run) and GSM8K (GPU 0, about 5 min per run, peak 31 GiB).
+- Both self-repeats are bit-identical: 32/32 rollouts equal for each task.
+- Accuracy (not a result): MMLU 20/32, GSM8K 27/32 under the decided extraction rule.
+
+### Rehearsal on the MI210 alone (`runs/e5-rehearsal-mi210/`, NOT pilot data)
+The MI210 generate runs stand in for the A100 reference.
+- Score runs: about 35 s each; GSM8K run 6.2 GB (5.0 GB captures for 4 prompts, 1.3 GB full logits for 32 prompts, 5,352 positions).
+- Comparison with all 452 steps: 41 s. All 1,808 prompt-step pairs (2.6 billion values) bit-identical; logits all bits equal.
+- Local replay: 31 s for 4 prompts × 452 steps; 0 accumulated, 0 local mismatch.
+- Pack: not rehearsed (the builder refuses non-NVIDIA runs, by design). Hashing a run of this size takes about 18 s.
+
+### Found
+- **Q63 (open):** the "last number" GSM8K rule picks a number other than the model's answer in 2 of 32 replies (gsm8k/861 is correct but scored wrong), and 3 of 32 replies hit the 256-token limit.
+
+### Waiting on the user
+- Q63.
+- A100 access for pilot step 0 (inventory check) and the A100 runs.
+- S1 sign-off with Ryaas.

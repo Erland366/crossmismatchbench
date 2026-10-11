@@ -24,7 +24,7 @@ Changing any part of the contract needs both people to agree.
 | E2b HF inventory + completeness check | Done on MI210 with real weights (2,377 ATen ops, all mapped); kernel names attributed. A100 inventory check pending (needs A100) | `inventories/llama-3.1-8b/`, `scripts/check_inventory.py`, `scripts/profile_kernels.py` |
 | E3 metric families | Done, following the ICLR formulas and code. A parity check against ICLR numbers is blocked: the AMD-side OLMoE logits are no longer in `deadline_runs` | `metrics.py` |
 | E4 executor | Done: score and generate modes, step capture; MI210 self-repeat bit-identical on real Llama | `executor.py`, `scripts/run_workload.py` |
-| E5 pilot | **Approved 2026-10-11.** Prompt files built, A100 inventory drafted; next is checking it on an A100 | `docs/pilots/E5-llama-a100-mi210.md` |
+| E5 pilot | **Approved 2026-10-11.** Prompt files built, A100 inventory drafted, MI210 generate runs done (self-repeats bit-identical), rehearsal passed; next is the A100 side; Q63 open | `docs/pilots/E5-llama-a100-mi210.md` |
 | E6 replay and drill-down | Code done; same-device replay reproduces every step bit for bit on real Llama (452 sites) and OLMoE (260 sites, router agreement included). Needs the pilot's A100 captures for a real cross-vendor run | `hf.replay_local`, `scripts/replay_local.py`, `scripts/compare_runs.py` |
 | Tier 1 harness (ADR 0005) | Done: real Llama (450 steps, 8 s) and OLMoE (258 steps) replayed from recorded inputs without a forward, bit-identical to tier 2 on the same device | `tier1.py`, `scripts/tier1_replay.py` |
 | E7 reference packs | Builder and verifier done; packs wait for A100 runs | `pack.py` |
