@@ -10,7 +10,8 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/proposal/proposal_detailed.tex` | Earlier, more detailed version with formulas, experiment table E1-E7 and controls |
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
-| `docs/pilots/` | Pilot cards awaiting approval (E5) |
+| `docs/pilots/` | Pilot cards (E5 approved 2026-10-11) |
+| `workloads/` | Built prompt files with manifests (`scripts/build_prompts.py`) |
 | `docs/WORKLOADS.md` | Pinned dataset revisions and the workload choices (Q57-Q59) |
 | `docs/WORKLOG.md` | What each work session did, bugs found, observations (read first after an unattended session) |
 | `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
