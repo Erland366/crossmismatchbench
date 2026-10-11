@@ -114,8 +114,15 @@ def main() -> int:
         conts = json.loads((args.continuations_from / "tokens.json").read_text())
     prompts = load_prompts(args.prompts, tok, conts)
     prompt_hash = hashlib.sha256(args.prompts.read_bytes()).hexdigest()
-    workload = Workload(args.workload_name, Track(args.track), mode,
-                        InputSet(str(args.prompts), prompt_hash[:16], "file", len(prompts), "unspecified"),
+    manifest_path = Path(f"{args.prompts}.manifest.json")
+    if manifest_path.exists():  # written by build_prompts.py: record the dataset, not just the file
+        man = json.loads(manifest_path.read_text())
+        if man["n"] != len(prompts):
+            raise SystemExit(f"{manifest_path} lists {man['n']} prompts, the file has {len(prompts)}")
+        inputs = InputSet(man["dataset"], man["revision"], man["file"], len(prompts), "unspecified", man["seed"])
+    else:
+        inputs = InputSet(str(args.prompts), prompt_hash[:16], "file", len(prompts), "unspecified")
+    workload = Workload(args.workload_name, Track(args.track), mode, inputs,
                         max_new_tokens=args.max_new_tokens, top_k_saved=args.top_k_saved)
     steps = {"none": (), "all": None}.get(args.capture_steps, tuple(args.capture_steps.split(",")))
     inventory = None
@@ -131,7 +138,7 @@ def main() -> int:
     outputs = HFExecutor(model, settings, inventory, stack.components).run(workload, prompts, capture, args.run_dir)
     env = environment()
     env["blas_backend"] = str(torch.backends.cuda.preferred_blas_library())
-    env.update({"prompts_sha256": prompt_hash, "finished_at": datetime.now(timezone.utc).isoformat(),
+    env.update({"prompts_sha256": prompt_hash, "prompts_file": str(args.prompts), "finished_at": datetime.now(timezone.utc).isoformat(),
                 "sites": str(args.sites or ""), "inventory": str(args.inventory or ""),
                 "continuations_from": str(args.continuations_from or "")})
     record = RunRecord(run_id=args.run_dir.name, role=RunRole(args.role), created_at=started, model=model_spec,

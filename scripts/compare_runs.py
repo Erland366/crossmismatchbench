@@ -22,6 +22,7 @@ Local mismatch needs a replay on the target device (scripts/replay_local.py).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -33,7 +34,7 @@ from crossmismatchbench.drilldown import site_report
 from crossmismatchbench.inventory import compared_sites, load_inventory
 from crossmismatchbench.levels import Level
 from crossmismatchbench.metrics import (FamilyResult, MetricFamily, family_results, logit_case_stats, rollout_stats,
-                                        router_case_stats, summarize, topk_case_stats)
+                                        router_case_stats, summarize, task_stats, topk_case_stats)
 from crossmismatchbench.record import ComparisonRecord, read_record, validate_pair, write_record
 from crossmismatchbench.sites import load_site_list
 
@@ -128,6 +129,19 @@ def main() -> int:
                     per_router[f.stem] = router_case_stats(rt_[0], tt_[0], rt_[1], tt_[1])
             if per_router:
                 summary["router"] = summarize(per_router, boot=args.boot)
+
+    rs, ts = args.reference / "task_scores.json", args.target / "task_scores.json"
+    if rs.exists() != ts.exists():
+        raise SystemExit("only one run has task_scores.json (scripts/score_tasks.py)")
+    if rs.exists():
+        rsc, tsc = json.loads(rs.read_text()), json.loads(ts.read_text())
+        if sorted(rsc) != sorted(tsc):
+            raise SystemExit("task scores cover different prompts")
+        ids = sorted(rsc)
+        st = task_stats([rsc[i]["correct"] for i in ids], [tsc[i]["correct"] for i in ids])
+        summary["task"] = {**dataclasses.asdict(st), "flipped": [i for i in ids if rsc[i]["correct"] != tsc[i]["correct"]]}
+        families = tuple(families) + (FamilyResult(MetricFamily.TASK, Level.L5_WORKLOAD,
+                                                   {k: float(v) for k, v in dataclasses.asdict(st).items()}),)
 
     router = {k: float(v) for k, v in summary.get("router", {}).items() if isinstance(v, (int, float))}
     rec = ComparisonRecord(comparison_id=args.out.stem, reference_run=rr["run_id"], target_run=tr["run_id"],
