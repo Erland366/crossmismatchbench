@@ -306,7 +306,7 @@ class HFExecutor:
                 past = res.past_key_values
             else:
                 res = self.model(input_ids=seq, use_cache=False)
-            z = res.logits[0, -1]
+            z = res.logits[0, -1].clone()  # a view would keep each step's [1, L, vocab] logits alive
             step_logits.append(z)
             nxt = int(z.argmax())
             out.append(nxt)

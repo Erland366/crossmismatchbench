@@ -57,6 +57,21 @@ def test_generate_modes_agree_with_and_without_cache(tmp_path):
     assert json.loads(b.tokens.read_text()) == toks
 
 
+def test_generate_keeps_only_the_last_logits_row(monkeypatch):
+    # A view of res.logits[0, -1] keeps the whole [1, L, vocab] tensor of every step alive: without a KV
+    # cache that grows with the sum of sequence lengths and ran a 1,024-token MATH run out of memory.
+    seen = []
+    real_stack = torch.stack
+
+    def spy(tensors, *a, **k):
+        seen.extend(tensors)
+        return real_stack(tensors, *a, **k)
+
+    monkeypatch.setattr(torch, "stack", spy)
+    executor()._generate(PROMPTS[0], 4)
+    assert seen and all(t.untyped_storage().nbytes() == t.numel() * t.element_size() for t in seen)
+
+
 def test_self_repeat_is_bit_identical(tmp_path):
     wl = Workload("t", Track.TRAINING, Mode.SCORE, INPUTS, top_k_saved=5)
     ex = executor()
