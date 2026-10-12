@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # E9 truncation checks on the MI210 (Q66, Q67; approved 2026-10-12): generate runs with the E5 MI210 stack.
 #   scripts/e9/mi210_generate.sh <math|humaneval> <gpu> <run_dir> [prompts max_new_tokens]
-# The optional pair overrides the prompts file and token limit, for a smoke test only.
+# The optional pair overrides the prompts file and token limit (smoke tests; the Q70 2,048-token check).
 # Run from the repo root with .venv activated. Refuses to overwrite a run dir (run_workload.py).
 set -euo pipefail
 task=$1 gpu=$2 run_dir=$3

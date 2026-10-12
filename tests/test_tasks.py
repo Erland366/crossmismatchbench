@@ -5,7 +5,7 @@ from safetensors.torch import save_file
 
 from crossmismatchbench.tasks import (
     answer_line_number, gsm8k_correct, humaneval_program, last_boxed, math_equal, mc_prediction, run_humaneval,
-    score_arc, score_gsm8k, score_humaneval, score_math, score_mmlu, score_xstest, xstest_refused,
+    score_arc, score_gsm8k, score_humaneval, score_math, score_mmlu, score_xstest, truncated, xstest_refused,
 )
 
 
@@ -66,6 +66,13 @@ def test_math_equal_normalizes():
     assert math_equal(r"\dfrac{1}{2}", r"\frac12") is False  # no symbolic equivalence (Q66)
     assert math_equal(r"90^\circ", "90") and math_equal(r"10\text{ cm}", "10cm") and math_equal("2.50", "2.5")
     assert math_equal("1,000", "1000") and not math_equal(None, "1") and not math_equal("3", "4")
+    # Q71: a fraction of two plain numbers is compared as a number
+    assert math_equal("5.5", r"\frac{11}{2}") and math_equal(r"-\frac{1}{4}", "-0.25") and math_equal("1/3", r"\frac{1}{3}")
+    assert not math_equal("0.333", r"\frac{1}{3}") and not math_equal(r"\frac{1}{0}", "1")
+
+
+def test_truncated_means_limit_without_eos():
+    assert truncated([1, 2, 3], 3, {9}) and not truncated([1, 2, 9], 3, {9}) and not truncated([1, 2], 3, {9})
 
 
 def test_humaneval_program_and_run():

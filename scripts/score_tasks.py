@@ -20,7 +20,7 @@ from pathlib import Path
 from transformers import AutoTokenizer
 
 from crossmismatchbench.record import read_record
-from crossmismatchbench.tasks import SCORERS
+from crossmismatchbench.tasks import SCORERS, truncated
 
 
 def main() -> int:
@@ -39,9 +39,16 @@ def main() -> int:
         raise SystemExit(f"{args.prompts} is not the prompts file this run used (sha256 differs)")
     prompts = json.loads(args.prompts.read_text())
     scores = SCORERS[args.task](args.run, prompts, AutoTokenizer.from_pretrained(args.tokenizer))
+    if rec["workload"]["mode"] == "generate":
+        eos = json.loads((args.tokenizer / "generation_config.json").read_text())["eos_token_id"]
+        eos = set(eos if isinstance(eos, list) else [eos])
+        tokens = json.loads((args.run / "tokens.json").read_text())
+        for pid, s in scores.items():
+            s["truncated"] = truncated(tokens[pid], rec["workload"]["max_new_tokens"], eos)
     out.write_text(json.dumps(scores, indent=1))
     n = sum(s["correct"] for s in scores.values())
-    print(f"{args.task}: {n}/{len(scores)} correct, wrote {out}")
+    cut = sum(s.get("truncated", False) for s in scores.values())
+    print(f"{args.task}: {n}/{len(scores)} correct, {cut} truncated, wrote {out}")
     return 0
 
 
