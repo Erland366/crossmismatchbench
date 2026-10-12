@@ -135,4 +135,8 @@ Q65-Q69 decided (recommendations accepted). No GPU runs.
 - First full runs ran out of GPU memory (MATH after about 3 min, HumanEval after 2m42s; kept in `runs/e9/mi210/oom-2026-10-12/`).
 - **Bug found and fixed (ccbfb9a):** generate mode saved `res.logits[0, -1]`, a view that kept each step's whole [1, L, vocab] logits tensor alive. Without a KV cache that grows with the sum of the sequence lengths: about 20 GB for GSM8K (the 31 GiB peak), over 150 GB for 1,024-token MATH replies. The row is now cloned; a test checks that each saved step holds only its own row. Values are unchanged: rerunning the two longest E5 GSM8K prompts gives bit-identical tokens and top-K tensors, with peak memory 15.3 GiB instead of 31. The E5 MI210 runs stay valid.
 - Reruns: `runs/e9/mi210/gen-math-target` (GPU 0, tmux-3) and `gen-humaneval-target` (GPU 1, tmux-4).
+- **Results (2026-10-12):**
+  - MATH (`gen-math-target`, 32 min 13 s, peak 16.2 GiB): replies 119 to 1,024 tokens, median 410; **10 of 32 hit the 1,024 limit**, all without a box. Most were still working (7 of 10 show no repeating tail); math/197, 401 and 155 repeat earlier text. 16/32 correct (sanity only). Of the 6 wrong answers with a box, one is a grading miss: math/388 boxes `5.5` and the gold is `\frac{11}{2}` (the Q66 numeric match does not evaluate fractions). math/48 boxes the expression `4^(3/2)` instead of the exponent 3/2 (wrong by the rule). The other four are model errors.
+  - HumanEval (`gen-humaneval-target`, 10 min 5 s, peak 15.7 GiB): replies 89 to 512 tokens, median 225; 1 of 32 hit 512 (humaneval/129, a long BFS solution cut off inside its block, so no closed block). No timeouts. 25/32 pass (sanity only).
+- Open: Q70 (MATH length) and Q71 (fraction grading), see OPEN_QUESTIONS.
 
