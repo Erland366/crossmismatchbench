@@ -38,6 +38,14 @@ def test_matched_pair_rejects_amd_reference():
         MatchedPair(mi210(), a100())
 
 
+def test_tenstorrent_target_pairs_with_a100_across_generations():
+    p150b = Stack(Vendor.TENSTORRENT, "p150b", "blackhole",
+                  (Component("gemm", "ttnn.matmul", "HiFi4 fp32_dest", counterpart_of="cuBLAS"),), SETTINGS)
+    with pytest.raises(MismatchedStackError, match="generation differs"):
+        MatchedPair(a100(), p150b)
+    assert MatchedPair(a100(), p150b, cross_generation=True).labels() == ["cross-generation: A100-80GB vs p150b"]
+
+
 def test_swap_path_target_and_both_sides():
     fp32_router = Swap(
         "fp32-router", SwapKind.PRECISION_PART, Side.TARGET, (Level.L2_OPERATOR,),

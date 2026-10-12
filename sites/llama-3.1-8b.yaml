@@ -1,8 +1,7 @@
 # Site list for the Llama-3.1-8B architecture (ADR 0010, Q50-Q53).
 # Steps are the model's math at operator level; attention is one step (Q51).
 # Written from transformers 5.13.0 models/llama/modeling_llama.py. Base and
-# Instruct checkpoints share this list; which checkpoint the benchmark uses is
-# open (docs/OPEN_QUESTIONS.md Q54).
+# Instruct checkpoints share this list; the benchmark uses Instruct (Q54).
 model: llama-3.1-8b
 revision: config of unsloth/Llama-3.1-8B-Instruct@4699cc75b550f9c6f3173fb80f4703b62d946aa5
 reference_impl: transformers==5.13.0 LlamaForCausalLM

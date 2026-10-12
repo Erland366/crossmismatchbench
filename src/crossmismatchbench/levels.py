@@ -6,6 +6,7 @@ from enum import Enum
 class Vendor(str, Enum):
     NVIDIA = "nvidia"
     AMD = "amd"
+    TENSTORRENT = "tenstorrent"  # Blackhole p150b (Q34), a target like AMD
 
 
 class Level(str, Enum):

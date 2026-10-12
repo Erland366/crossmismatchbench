@@ -19,7 +19,7 @@ files are worked examples for everything below. Terms follow `docs/CONTEXT.md`.
 |---|---|
 | `sites/llama-3.1-8b.yaml` | The **site list**: 452 named math steps (2 global, 14 per layer × 32, 2 final). You never edit it; changes go through the contract (Q38). |
 | `sites/qwen2.5-7b.yaml` | The same for Qwen2.5-7B (R7) |
-| `inventories/llama-3.1-8b/hf-mi210.yaml` | The HF **operator inventory**, the reference side of every comparison |
+| `inventories/llama-3.1-8b/hf-a100.yaml` | The HF **operator inventory** of the A100 reference side (a draft until checked on an A100, E5 step 0). `hf-mi210.yaml` is the checked MI210 version with the same rules |
 | A reference pack (E7, from A100) | NVIDIA tokens, top-K, probe logits and the output of every step on the probe prompts (`captures/<prompt>.safetensors`, keyed by step id, with the token ids in `<prompt>.ids.json`). Check it with `crossmismatchbench.pack.verify_pack`. |
 
 ## R2: the Tenstorrent operator inventory
