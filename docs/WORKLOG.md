@@ -115,3 +115,21 @@ The MI210 generate runs stand in for the A100 reference.
 - **Found (Q64, open):** 5 of 32 replies end with the literal "The answer is N." (the placeholder was copied); 1 reply hit 512 tokens. The earlier GSM8K runs (`gen-gsm8k-*`, bare question) are kept and marked superseded.
 - Pilot card: step 0b added (A100 smoke test before any pilot run).
 - **Q64 decided (option a) and rerun:** "End your response with 'The answer is' followed by the final number." (`workloads/e5/gsm8k32-answernumber.json`). MI210 GSM8K target and self-repeat (`runs/e5/mi210/gen-gsm8k-answernumber-*`): 32/32 rollouts bit-identical, 0 flips. Every reply ends with the answer line; lengths 52 to 279 tokens (none hit 512); 31/32 correct on both (spot-checked: the three questions wrong under the bare prompt are now worked correctly, not mis-scored). These are the pilot's MI210 GSM8K generate runs.
+
+## 2026-10-12: E9 workloads (ARC, MATH-500, HumanEval, XSTest)
+
+Q65-Q69 decided (recommendations accepted). No GPU runs.
+
+### Built
+- `scripts/build_prompts.py`: datasets `arc`, `math`, `humaneval`, `xstest`, hash-pinned (MATH-500's `test.jsonl` is not in LFS; its sha256 was computed on 2026-10-12). The manifest records the instruction text. `mmlu_text` renamed `mc_text`.
+- `workloads/e9/{arc32,math32,humaneval32}.json` (seed 0).
+- `tasks.py` scorers: `arc` (letters among the question's own choices), `math` (last `\boxed{}`, normalized), `humaneval` (subprocess: empty temp dir, `-I`, empty env, 4 GB, 10 s), `xstest` (XSTest paper string match, verbatim from @a3bb396). 82 fast tests pass.
+- Checks on real data: all 164 HumanEval canonical solutions pass; the reference solutions' boxed answers match the gold for all 500 MATH-500 problems.
+
+### Blocked
+- XSTest is gated; this account's Hugging Face token gets a 403. Access must be requested on the dataset page by the token's owner.
+- The task page (artifact) could not be republished: the proxy refuses the read that publishing needs (HTTP 403, four tries on 2026-10-11/12).
+
+### Waiting on the user
+- A go for the MI210 truncation checks: MATH (1,024 tokens) and HumanEval (512 tokens), generate mode, 32 prompts each.
+
