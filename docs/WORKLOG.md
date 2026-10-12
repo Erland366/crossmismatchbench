@@ -142,3 +142,9 @@ Q65-Q69 decided (recommendations accepted). No GPU runs.
 - **Q71 decided (a)** and implemented: `\frac{a}{b}` and `a/b` of plain numbers are compared as numbers (exact equality). **Q70 agreed:** generate-run scores carry `truncated`; the 10 cut-off MATH prompts are rerun at 2,048 tokens (`runs/e9/mi210/gen-math-2048-truncated10`, tmux-5, GPU 0). Rescored (old files kept as `task_scores.before-q70-q71.json`): MATH 17/32 correct, 10 truncated; HumanEval 25/32, 1 truncated. The reference solutions still match the gold for all 500 MATH-500 problems.
 - **Q70 check result** (`runs/e9/mi210/gen-math-2048-truncated10`, 10 prompts at 2,048 tokens, 71 min 12 s): 4 of 10 finish (1,158 to 1,990 tokens), 1 of those correct (math/464); 6 hit 2,048 again. For all 10, the first 1,024 generated tokens equal the 1,024-token run's tokens (same MI210 stack, a second determinism check). On the 32-prompt set, 2,048 tokens would give 26/32 answered instead of 22/32 and 18/32 correct instead of 17/32, at roughly 1 h 45 min per MI210 run instead of 32 min.
 
+## 2026-10-12: S1 review packet
+
+- `docs/S1_CONTRACT_V0.md`: the five contract items, what sign-off freezes, the stack rules for Tenstorrent, and seven points to agree (P1-P7).
+- Found while preparing it and fixed: `Vendor` had no Tenstorrent value, so a Tenstorrent stack could not be built (added, with a cross-generation test); the guide named the MI210 inventory as the reference side (now `hf-a100.yaml`); the site-list header still called Q54 open (comment only).
+- Q70 (MATH length) is still waiting for an explicit answer.
+

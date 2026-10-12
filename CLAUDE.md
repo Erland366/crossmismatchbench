@@ -9,6 +9,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/proposal/main.tex` | The proposal, written as a story (current version, mirrors the Overleaf project) |
 | `docs/proposal/proposal_detailed.tex` | Earlier, more detailed version with formulas, experiment table E1-E7 and controls |
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
+| `docs/S1_CONTRACT_V0.md` | S1 review packet: the five contract items, what sign-off freezes, points P1-P7 to agree |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
 | `docs/pilots/` | Pilot cards (E5 approved 2026-10-11) |
 | `workloads/` | Built prompt files with manifests (`scripts/build_prompts.py`) |

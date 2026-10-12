@@ -40,7 +40,7 @@ Open questions raised while working (Q54-Q62) were all decided on 2026-10-11.
 
 ## Shared (both)
 
-- [ ] **S1** Review and sign off contract v0 after E1–E3. Sign-off is the start signal for R2. The E2 site list format can be agreed early so R2 can start as soon as E2 exists.
+- [ ] **S1** Review and sign off contract v0 after E1–E3. Review packet: `docs/S1_CONTRACT_V0.md` (2026-10-12, P1-P7 to agree). Sign-off is the start signal for R2. The E2 site list format can be agreed early so R2 can start as soon as E2 exists.
 - [ ] **S2** BFP8 as a format on both sides (Q43). Ryaas writes the BFP8 weight quantizer (one shared exponent per 16 values). Erland runs it as emulated BFP8 on A100/H200.
 - [ ] **S3** Decide the paper story: one tool and two papers (Q39, leaning (b) AMD-only paper 1), the framing (Q37), and the name (Q13).
 - [ ] **S4** Agree how Ryaas gets NVIDIA references. Default: Erland produces reference packs (E7). Ryaas needs no NVIDIA access.
