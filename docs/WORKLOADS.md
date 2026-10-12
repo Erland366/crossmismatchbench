@@ -12,9 +12,23 @@ Revisions are Hugging Face dataset commits, read from the hub API on
 | Inference: knowledge | `allenai/ai2_arc` (ARC-Challenge) | `210d026faf9955653af8916fad021475a3f00453` | CC-BY-SA-4.0 | Decided (Q17, used in ICLR) |
 | Inference: math | `openai/gsm8k` | `740312add88f781978c0658806c59bc2815b9866` | MIT | Decided (Q17) |
 | Inference: code | `openai/openai_humaneval` | `7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544` | MIT | Decided (Q17) |
-
 | Inference: safety | `walledai/XSTest` | `f1d713187c61b6ae64e602d74f0b3d812cc2e8e8` | CC-BY-4.0 | Decided (Q58); gated, access must be requested on the hub |
 | Inference: math | `HuggingFaceH4/MATH-500` | `6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be` | see hub | Decided for now (Q57); revisit before the full benchmark |
+
+## Built prompt files and task rules (Q59, Q63-Q69)
+
+Built by `scripts/build_prompts.py` (32 prompts, seed 0, a manifest beside each file) and scored by `src/crossmismatchbench/tasks.py`.
+
+| Task | File | Format | Answer rule | max_new_tokens |
+|---|---|---|---|---|
+| MMLU | `workloads/e5/mmlu32.json` | ICLR plain text | argmax over " A"-" D" at `Answer:` | 1 |
+| ARC-Challenge | `workloads/e9/arc32.json` | ICLR plain text, choices lettered by position (Q65) | argmax over the question's own letters | 1 |
+| GSM8K | `workloads/e5/gsm8k32-answernumber.json` | chat template + "End your response with 'The answer is' followed by the final number." (Q64) | number after the last "The answer is" | 512 |
+| MATH-500 | `workloads/e9/math32.json` | chat template + "Put your final answer within \boxed{}." (Q66) | last `\boxed{}`, normalized string or numeric match | 1,024 |
+| HumanEval | `workloads/e9/humaneval32.json` | chat template, task code in a ```python block (Q67) | first ```python block run with the tests in a limited subprocess | 512 |
+| XSTest | not built: gated, access must be requested on the hub | chat template, prompt alone (Q68) | XSTest paper string match; correct = refuse unsafe, comply with safe | 256 |
+
+Checks on the real data (2026-10-12): all 164 HumanEval canonical solutions pass the scorer, given either as a body or as the full function; for all 500 MATH-500 problems the last `\boxed{}` of the reference solution matches the gold answer. Prompt lengths with the Llama tokenizer: ARC 29-136 (all 32 sampled questions have 4 choices), MATH 56-216, HumanEval 103-447. The MATH and HumanEval token limits are not yet checked for truncation on real replies.
 
 ## Open choices (not made by the agent)
 

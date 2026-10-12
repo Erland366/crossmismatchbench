@@ -3,7 +3,8 @@
     python scripts/score_tasks.py --run runs/<score run> --task mmlu --prompts workloads/e5/mmlu32.json
     python scripts/score_tasks.py --run runs/<generate run> --task gsm8k --prompts workloads/e5/gsm8k32.json
 
-MMLU needs a score run with full logits; GSM8K a generate run (see tasks.py).
+MMLU and ARC need a score run with full logits; GSM8K, MATH, HumanEval and XSTest
+a generate run (see tasks.py). HumanEval runs the model's code in a subprocess.
 The prompts file must be the one the run used (checked by sha256). compare_runs.py
 adds the task family when both runs have task_scores.json.
 """
