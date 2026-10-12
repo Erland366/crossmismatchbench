@@ -132,5 +132,7 @@ Q65-Q69 decided (recommendations accepted). No GPU runs.
 
 ### Truncation checks (approved 2026-10-12)
 - `scripts/e9/mi210_generate.sh` (the E5 MI210 stack, role target, generate mode). Smoke test (2 prompts, 64 tokens, scratch): both tasks run and score; all four replies are cut off, as expected at 64 tokens.
-- Full runs: `runs/e9/mi210/gen-math-target` (GPU 0) and `gen-humaneval-target` (GPU 1).
+- First full runs ran out of GPU memory (MATH after about 3 min, HumanEval after 2m42s; kept in `runs/e9/mi210/oom-2026-10-12/`).
+- **Bug found and fixed (ccbfb9a):** generate mode saved `res.logits[0, -1]`, a view that kept each step's whole [1, L, vocab] logits tensor alive. Without a KV cache that grows with the sum of the sequence lengths: about 20 GB for GSM8K (the 31 GiB peak), over 150 GB for 1,024-token MATH replies. The row is now cloned; a test checks that each saved step holds only its own row. Values are unchanged: rerunning the two longest E5 GSM8K prompts gives bit-identical tokens and top-K tensors, with peak memory 15.3 GiB instead of 31. The E5 MI210 runs stay valid.
+- Reruns: `runs/e9/mi210/gen-math-target` (GPU 0, tmux-3) and `gen-humaneval-target` (GPU 1, tmux-4).
 
