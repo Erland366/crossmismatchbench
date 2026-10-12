@@ -24,11 +24,11 @@ Built by `scripts/build_prompts.py` (32 prompts, seed 0, a manifest beside each 
 | MMLU | `workloads/e5/mmlu32.json` | ICLR plain text | argmax over " A"-" D" at `Answer:` | 1 |
 | ARC-Challenge | `workloads/e9/arc32.json` | ICLR plain text, choices lettered by position (Q65) | argmax over the question's own letters | 1 |
 | GSM8K | `workloads/e5/gsm8k32-answernumber.json` | chat template + "End your response with 'The answer is' followed by the final number." (Q64) | number after the last "The answer is" | 512 |
-| MATH-500 | `workloads/e9/math32.json` | chat template + "Put your final answer within \boxed{}." (Q66) | last `\boxed{}`, normalized string or numeric match | 1,024 |
+| MATH-500 | `workloads/e9/math32.json` | chat template + "Put your final answer within \boxed{}." (Q66) | last `\boxed{}`, normalized string or numeric match, fractions of plain numbers evaluated (Q71) | 1,024; 10/32 cut off, Q70 open |
 | HumanEval | `workloads/e9/humaneval32.json` | chat template, task code in a ```python block (Q67) | first ```python block run with the tests in a limited subprocess | 512 |
 | XSTest | not built: gated, access must be requested on the hub | chat template, prompt alone (Q68) | XSTest paper string match; correct = refuse unsafe, comply with safe | 256 |
 
-Checks on the real data (2026-10-12): all 164 HumanEval canonical solutions pass the scorer, given either as a body or as the full function; for all 500 MATH-500 problems the last `\boxed{}` of the reference solution matches the gold answer. Prompt lengths with the Llama tokenizer: ARC 29-136 (all 32 sampled questions have 4 choices), MATH 56-216, HumanEval 103-447. The MATH and HumanEval token limits are not yet checked for truncation on real replies.
+Checks on the real data (2026-10-12): all 164 HumanEval canonical solutions pass the scorer, given either as a body or as the full function; for all 500 MATH-500 problems the last `\boxed{}` of the reference solution matches the gold answer. Prompt lengths with the Llama tokenizer: ARC 29-136 (all 32 sampled questions have 4 choices), MATH 56-216, HumanEval 103-447. Truncation on the MI210 (2026-10-12): MATH 10/32 replies hit 1,024 (Q70); HumanEval 1/32 hit 512. Scores of generate runs carry `truncated` (limit hit without end-of-sequence).
 
 ## Open choices (not made by the agent)
 
