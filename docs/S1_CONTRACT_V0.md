@@ -126,12 +126,15 @@ Q43 fixes the first Tenstorrent configuration as the most faithful one: BF16, Hi
 Each point has a recommendation; nothing is changed until both agree.
 
 **P1. One pack or two for eager and SDPA (Q56b).** Q56b says the A100 pack "holds eager and SDPA runs", but a pack is built from one run. Example: `llama-gsm8k32-a100-eager` and `llama-gsm8k32-a100-sdpa` would be two packs. Ryaas compares against the SDPA one first and also reports the eager one.
+
 ➡️ Two packs per workload, with the attention in the pack id. No code change needed.
 
 **P2. Pin the site list and inventory in every run record.** Today a run record names the git commit but not the hashes of the site list and inventory it captured with. Only the pack copies and hashes them. A Tenstorrent run made months later on another machine should be able to prove it used the same 452 steps.
+
 ➡️ Add `sites_sha256` and `inventory_sha256` to the run record's environment, and have `compare_runs.py` refuse a pair whose site-list hashes differ. This is a small change on Erland's side, made before R3.
 
 **P3. How a Tenstorrent run writes its record.** `executor.environment()` captures torch, ROCm/CUDA and HF details. A Tenstorrent run needs the tt-metal commit, the firmware and KMD versions, and the configuration overrides instead.
+
 ➡️ Ryaas writes the record with this package's `RunRecord` and `write_record`, using their own environment function. The contract requires only `git_commit`, `hostname`, `device_name`, `prompts_sha256` and, after P2, the two hashes.
 
 **P4. How the faithful configuration appears in the stack.** Example:
@@ -139,6 +142,7 @@ Each point has a recommendation; nothing is changed until both agree.
 - `attention = ttnn.sdpa:<commit>`, `counterpart_of: sdpa`.
 
 Both use BF16 inputs like the reference, so they aren't approximate. Any use of BFP8 (weights, KV cache) is marked approximate with a note, and an `introduced` inventory entry is added where it changes values.
+
 ➡️ Agree on this as the convention.
 
 **P5. Workload for R3.** R3 can only compare against what the A100 pack captured:
@@ -149,9 +153,11 @@ Both use BF16 inputs like the reference, so they aren't approximate. Any use of 
 ➡️ Enough for a first comparison. Wider captures come with the full benchmark (Q55).
 
 **P6. The generation label.** The A100 and MI210 runs use `a100-mi210`. For the p150b, use `blackhole`. It differs from `a100-mi210`, so the cross-generation flag is always required, as Q44 intends.
+
 ➡️ `blackhole`.
 
 **P7. How the contract changes after sign-off.** A proposed change goes into `docs/OPEN_QUESTIONS.md`. It is decided by both. If it's hard to reverse, it gets an ADR. A change to the record format increments `schema_version`.
+
 ➡️ Agree.
 
 ## Not part of contract v0
