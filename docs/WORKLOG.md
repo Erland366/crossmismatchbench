@@ -130,6 +130,7 @@ Q65-Q69 decided (recommendations accepted). No GPU runs.
 - XSTest is gated; this account's Hugging Face token gets a 403. Access must be requested on the dataset page by the token's owner.
 - The task page (artifact) could not be republished: the proxy refuses the read that publishing needs (HTTP 403, four tries on 2026-10-11/12).
 
-### Waiting on the user
-- A go for the MI210 truncation checks: MATH (1,024 tokens) and HumanEval (512 tokens), generate mode, 32 prompts each.
+### Truncation checks (approved 2026-10-12)
+- `scripts/e9/mi210_generate.sh` (the E5 MI210 stack, role target, generate mode). Smoke test (2 prompts, 64 tokens, scratch): both tasks run and score; all four replies are cut off, as expected at 64 tokens.
+- Full runs: `runs/e9/mi210/gen-math-target` (GPU 0) and `gen-humaneval-target` (GPU 1).
 
