@@ -1,5 +1,7 @@
 # Work log
 
+History up to 2026-10-12. From 2026-10-18 sessions record in `STATE.md` (transitions, hand-back) and in the experiment notes (ADR 0011).
+
 ## 2026-10-10/11: first overnight session (agent, unattended)
 
 **Scope authorized:** "work on anything safe that moves towards the goal". The

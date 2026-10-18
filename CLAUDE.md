@@ -11,13 +11,16 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
 | `docs/S1_CONTRACT_V0.md` | S1 review packet: the five contract items, what sign-off freezes, points P1-P7 to agree |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
-| `docs/pilots/` | Pilot cards (E5 approved 2026-10-11) |
+| `docs/pilots/` | Experiment notes, one per E item (E5 approved 2026-10-11); template in `docs/pilots/README.md` |
 | `workloads/` | Built prompt files with manifests (`scripts/build_prompts.py`) |
 | `docs/WORKLOADS.md` | Pinned dataset revisions, built prompt files and task rules (Q57-Q59, Q63-Q69) |
-| `docs/WORKLOG.md` | What each work session did, bugs found, observations (read first after an unattended session) |
+| `STATE.md` | **Read first.** Open items, what runs where, decisions waiting for Erland, the hand-back after an away period |
+| `CONTRACT.md`, `LEDGER.md` | What an unattended (away) session may do; every number used outside a run directory |
+| `docs/research-ops.md` | How experiments run: records, cluster, the job queue (`tools/pool.sh`) |
+| `docs/WORKLOG.md` | History of work sessions up to 2026-10-12 (bugs found, observations); new sessions record in `STATE.md` |
 | `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
 | `docs/CONTEXT.md` | Glossary. Use these terms; the `_Avoid_` lines list words not to use |
-| `docs/adr/` | Decision records 0001-0010, with the reasoning behind each decision |
+| `docs/adr/` | Decision records 0001-0011, with the reasoning behind each decision |
 | `docs/OPEN_QUESTIONS.md` | Full log of design questions Q1-Q69 with status, plus a novelty check of prior work |
 | `docs/prior_work/iclr2027_submission.pdf`, `iclr2027_source/` | Our ICLR paper (submitted version) and its LaTeX source |
 | `docs/prior_work/preprint_final.pdf` | Later preprint version of the same paper (2026-10-04) |
@@ -48,6 +51,10 @@ Tests: `uv venv .venv && uv pip install -p .venv/bin/python -e '.[dev]'`, then `
 ## Next step
 
 Contract v0 (docs/TODO.md E1-E3): bring the code template in line with ADRs 0009-0010, write the manual Llama-3.1-8B site list, implement the metric families. A Tenstorrent collaborator (Ryaas, Blackhole p150b) builds against this contract.
+
+## How experiments run (2026-10-18, ADR 0011)
+
+Same workflow as the other projects (research-loop, gpu-job-pool skills): attended mode starts a new experiment with a short grill and a registered note in `docs/pilots/` (decision rule written before data); away mode works within `CONTRACT.md` and leaves a hand-back at the top of `STATE.md`. GPU jobs go through `tools/pool.sh`. The gates in `docs/TODO.md` are unchanged. Details: `docs/research-ops.md`.
 
 ## Cluster notes
 
