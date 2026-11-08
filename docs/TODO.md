@@ -34,6 +34,7 @@ Changing any part of the contract needs both people to agree.
 | E11 L0 probes | Earlier MFMA probe wrapped as an L0 probe; it reproduces the August MI210 capture bit for bit (20/20). New `tl.dot` probe selects the MFMA shape; its 32x32 path reproduces the capture (20/20). On the 21 feature cases, `v_mfma_f32_16x16x16bf16_1k` gives the same bits as two chained `32x32x8bf16_1k`. Paper figures not verified (arXiv blocked by the cluster proxy) | `probes/legacy_mma.py`, `probes/triton_dot.py`, `scripts/l0_mfma_shapes.py` |
 | E12 AMD swaps | Swap-path runner written and tested on a tiny model. The executor realizes `gemm` (hipBLASLt or rocBLAS), `attention`, `experts` and `fp8_linear` components and rejects unknown ones. No real swap path run yet (each one is an experiment and needs approval) | `swappath.py`, `scripts/run_swap_path.py` |
 | E13 citation | Blocked: arXiv blocked by the proxy; only snippet-level candidates (Mind the Gap uses NVIDIA as the reference) | |
+| E14 selective FP32 ablation | Pilot done: Jais and OLMoE, all sites both ways, factorials, held-out checks (E14, E14V, E14C, E14L, E14O, E14OC, E14V3). Llama and Qwen wait for NVIDIA logits. Follows the ICLR paper, not contract v0 | `docs/pilots/E14-selective-fp32-ablation.md`, `scripts/e14/` |
 | R2 for Ryaas | Unblocked once S1 signs off; guide written | `docs/TENSTORRENT_GUIDE.md` |
 
 Open questions raised while working (Q54-Q62) were all decided on 2026-10-11.

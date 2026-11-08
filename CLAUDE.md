@@ -12,6 +12,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/S1_CONTRACT_V0.md` | S1 review packet: the five contract items, what sign-off freezes, points P1-P7 to agree |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
 | `docs/pilots/` | Experiment notes, one per E item (E5 approved 2026-10-11); template in `docs/pilots/README.md` |
+| `docs/pilots/E14-selective-fp32-ablation.md`, `scripts/e14/` | Site-level FP32 ablation on Jais (ICLR follow-up); its reference and the paper's code are restored from backup to `~/erland/restored/2026-10-backup/tree/` (`scripts/e14/env.sh`) |
 | `workloads/` | Built prompt files with manifests (`scripts/build_prompts.py`) |
 | `docs/WORKLOADS.md` | Pinned dataset revisions, built prompt files and task rules (Q57-Q59, Q63-Q69) |
 | `STATE.md` | **Read first.** Open items, what runs where, decisions waiting for Erland, the hand-back after an away period |
