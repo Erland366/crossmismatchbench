@@ -17,7 +17,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/WORKLOADS.md` | Pinned dataset revisions, built prompt files and task rules (Q57-Q59, Q63-Q69) |
 | `STATE.md` | **Read first.** Open items, what runs where, decisions waiting for Erland, the hand-back after an away period |
 | `CONTRACT.md`, `LEDGER.md` | What an unattended (away) session may do; every number used outside a run directory |
-| `docs/research-ops.md` | How experiments run: records, cluster, the job queue (`tools/pool.sh`) |
+| `docs/research-ops.md` | How experiments run: records, cluster, the job queue (`gpu-pool`) |
 | `docs/WORKLOG.md` | History of work sessions up to 2026-10-12 (bugs found, observations); new sessions record in `STATE.md` |
 | `docs/TODO.md` | Task list split between Erland (contract, NVIDIA/AMD) and Ryaas (Tenstorrent) |
 | `docs/CONTEXT.md` | Glossary. Use these terms; the `_Avoid_` lines list words not to use |

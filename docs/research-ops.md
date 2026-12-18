@@ -26,11 +26,14 @@ the notes' logs.
 - **Allocation:** use the one Erland names for this project (ask if none is recorded in `STATE.md`).
 - **Environment:** `.venv` in the repo (see `CLAUDE.md`); model weights under
   `/vast/users/qirong.ho/erland/deadline_runs/hf-home`, offline.
-- **Queue:** `tools/pool.sh` (state in `.pool/`, untracked). One-time: `mkdir -p .pool && echo
-  'SETUP="source .venv/bin/activate"' > .pool/config.sh`. Runners by ssh into the node, never under `srun`:
-  `ssh NODE "cd ~/erland/crossmismatchbench && setsid -f bash tools/pool.sh run 0 main >> .pool/runners/main_NODE_g0.log 2>&1 < /dev/null"`.
-- **Jobs:** the experiment scripts take the GPU as an argument; pass the runner's GPU, e.g.
-  `bash tools/pool.sh submit e5_score_mmlu 'bash scripts/e5/mi210.sh score mmlu target $HIP_VISIBLE_DEVICES runs/e5/mi210/score-mmlu-target runs/e5/a100/gen-mmlu-target'`.
+- **Queue:** `gpu-pool` (https://github.com/Erland366/gpu-pool, installed as a uv tool). One queue shared by
+  several projects, in `$GPU_POOL_HOME` (default `~/.gpu-pool`); a job runs in the folder it was submitted from,
+  so submit from the repo root. Prefix job names with `xmb_` and start each command with its own environment, e.g.
+  `gpu-pool submit --name xmb_e5_score_mmlu --gpus 1 -- 'source .venv/bin/activate && bash scripts/e5/mi210.sh score mmlu target $HIP_VISIBLE_DEVICES runs/e5/mi210/score-mmlu-target runs/e5/a100/gen-mmlu-target'`.
+  Status: `gpu-pool status`; dependencies: `--after ok:xmb_<job>`. (Until 2026-12 the project kept its own copy,
+  `tools/pool.sh`, with its state in `.pool/`.)
+- **Jobs:** the experiment scripts take the GPU as an argument; pass the job's GPU (`$HIP_VISIBLE_DEVICES`), as in
+  the example above.
   The scripts refuse to overwrite a run directory, so a requeued job needs a new run directory or the old one
   moved aside (never deleted).
 - **Memory:** a Llama-3.1-8B generate run peaks at about 16 GiB GPU memory; one job per GPU.

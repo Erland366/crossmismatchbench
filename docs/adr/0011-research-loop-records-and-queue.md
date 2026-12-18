@@ -7,3 +7,7 @@ Settled 2026-10-18. Experiments run through the same workflow as Erland's other 
 - Keeping WORKLOG as the running record: it works, but each project would then have a different "read first" file; one name across projects lets the same skill resume any of them.
 - Renaming `docs/pilots/` to `docs/experiments/`: clearer for canonical runs, but it breaks links in TODO and the worklog for no gain; the folder keeps its name.
 - Launching runs by hand in tmux, as for E5 and E9: fine while someone watches, but GPUs idle between steps and nothing records why a step ran.
+
+## Update 2026-12-18
+
+The project copy `tools/pool.sh` is replaced by the shared `gpu-pool` tool (one queue for several projects). The records (`STATE.md`, `CONTRACT.md`, `LEDGER.md`, `docs/pilots/`) are unchanged; how to submit is in `docs/research-ops.md`.
