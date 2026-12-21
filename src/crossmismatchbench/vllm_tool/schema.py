@@ -123,13 +123,24 @@ def infer_vendor_and_generation(
         )
 
     m = re.search(r"\b(MI\d+[A-Z]*|A100|H100|H200|B100|B200|L40S?|V100|A10G?|RTX\s*\d+)\b", device_name, re.IGNORECASE)
-    short = m.group(1).upper().replace(" ", "") if m else device_name.strip()
+    if m:
+        short = m.group(1).upper().replace(" ", "")
+    elif "gfx90a" in low:
+        short = "MI210"
+    elif "gfx942" in low:
+        short = "MI300X"
+    elif "gfx950" in low:
+        short = "MI350"
+    elif "gfx908" in low:
+        short = "MI100"
+    else:
+        short = device_name.strip() or "unknown"
 
-    if any(k in low for k in ("a100", "mi210", "mi250")):
+    if any(k in low for k in ("a100", "mi210", "mi250", "gfx90a")):
         gen = "gen-a"
-    elif any(k in low for k in ("h100", "h200", "mi300", "mi325")):
+    elif any(k in low for k in ("h100", "h200", "mi300", "mi325", "gfx942")):
         gen = "gen-h"
-    elif any(k in low for k in ("b100", "b200", "mi350", "mi355")):
+    elif any(k in low for k in ("b100", "b200", "mi350", "mi355", "gfx950")):
         gen = "gen-b"
     elif any(k in low for k in ("l40", "rtx 40", "rtx40")):
         gen = "gen-ada"

@@ -62,6 +62,14 @@ the source of the noise before any cross-vendor comparison.
   (`src/crossmismatchbench/vllm_tool/`, `cli.py`) and wired `scripts/e15/run_mi210_triton.sh` + `scripts/e15/a100_cmb.sbatch`.
   Repeating the four MI210 runs (`serial-1/2`, `batch-1/2`, with `batch` scoring on `serial-1`'s continuations) with
   explicit `--attention TRITON_ATTN` into `runs/e15/mi210-triton/` while keeping `runs/e15/mi210/` (`ROCM_ATTN`) untouched.
+- 2026-12-21 09:09-09:21 UTC `xmb_e15_mi210_triton` finished (exit 0, commit `d99da27`, clean tree) on `gpu-215` GPU 0.
+  `TRITON_ATTN` repeats identically on MI210: `serial` 1 vs 2 and `batch` 1 vs 2 are 64/64 identical replies, 5,043/5,043
+  exact top-20 logprobs (max `|diff| = 0`), 0 task flips. `serial-1` vs `batch-1` (calibration): 47/64 identical replies
+  (31/32 MMLU, 16/32 GSM8K; median first mismatch at token 32), 2 GSM8K task flips (1 lost `gsm8k/635`, 1 gained
+  `gsm8k/724`; net accuracy unchanged at 70.31%), score-mode top-1 99.64% (5,025/5,043), exact top-20 0%, max
+  `|log-prob diff|` 1.398; median reference top1-top2 gap is 0.0 on the 18 changed top-1 positions vs 6.5 on the 5,025
+  unchanged positions. Live run caught two small tool bugs (fixed right after): empty `torch.cuda.get_device_name(0)` on
+  ROCm 7.0 (added `rocm-smi`/`gcnArchName` fallback) and 1-token MMLU prompts marked `truncated=True`.
 
 ## Results (2026-12-20)
 

@@ -581,13 +581,35 @@ class LiveVLLMBackend:
         except Exception:
             triton_ver = "unknown"
 
-        device_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+        device_name = ""
+        gcn_arch = ""
+        if torch.cuda.is_available():
+            device_name = str(torch.cuda.get_device_name(0) or "").strip()
+            props = torch.cuda.get_device_properties(0)
+            gcn_arch = str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip()
+            if not device_name and hip_ver:
+                try:
+                    out = subprocess.check_output(
+                        ["rocm-smi", "--showproductname"],
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    m_prod = re.search(r"\b(AMD\s+Instinct\s+MI\d+[A-Z]*|MI\d+[A-Z]*)\b", out, re.IGNORECASE)
+                    if m_prod:
+                        device_name = m_prod.group(1).strip()
+                except (OSError, subprocess.CalledProcessError):
+                    pass
+            if not device_name and gcn_arch:
+                device_name = gcn_arch
+        else:
+            device_name = "cpu"
         gpus = str(torch.cuda.device_count()) if torch.cuda.is_available() else "0"
         git_commit, git_dirty = _query_git_state()
         vllm_env = {k: v for k, v in sorted(os.environ.items()) if k.startswith("VLLM_")}
 
         return {
             "device_name": str(device_name),
+            "gcn_arch": gcn_arch,
             "gpus": gpus,
             "torch": str(torch.__version__),
             "cuda": cuda_ver,
@@ -689,8 +711,9 @@ def score_vllm_run(
                 "correct": pred == gold,
             }
             if tokens_by_id is not None and p.id in tokens_by_id:
-                entry["truncated"] = cmb_tasks.truncated(
-                    tokens_by_id[p.id], p.max_new_tokens, eos_set
+                entry["truncated"] = (
+                    p.max_new_tokens > 1
+                    and cmb_tasks.truncated(tokens_by_id[p.id], p.max_new_tokens, eos_set)
                 )
             scores[p.id] = entry
             continue
@@ -1322,8 +1345,10 @@ def record_vllm(
                 else None
             )
             entry["finish_reason"] = finish_by_id.get(p.id)
-            entry["truncated"] = len(toks) >= p.max_new_tokens and (
-                not toks or toks[-1] not in eos_ids
+            entry["truncated"] = (
+                p.max_new_tokens > 1
+                and len(toks) >= p.max_new_tokens
+                and (not toks or toks[-1] not in eos_ids)
             )
         prompts_meta[p.id] = entry
 

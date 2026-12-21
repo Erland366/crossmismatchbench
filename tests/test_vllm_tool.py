@@ -213,6 +213,7 @@ def test_schema_helpers_and_path_inference(tmp_path: Path) -> None:
 
     assert infer_vendor_and_generation("NVIDIA A100-SXM4-40GB", cuda_version="12.8") == (Vendor.NVIDIA, "A100", "gen-a")
     assert infer_vendor_and_generation("AMD Instinct MI210", hip_version="7.0.0") == (Vendor.AMD, "MI210", "gen-a")
+    assert infer_vendor_and_generation("gfx90a", hip_version="7.0.0") == (Vendor.AMD, "MI210", "gen-a")
     assert infer_vendor_and_generation("NVIDIA H100 80GB", cuda_version="12.8") == (Vendor.NVIDIA, "H100", "gen-h")
 
     snap = tmp_path / "models--org--my-model" / "snapshots" / "abcdef123456"
