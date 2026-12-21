@@ -9,6 +9,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/proposal/main.tex` | The proposal, written as a story (current version, mirrors the Overleaf project) |
 | `docs/proposal/proposal_detailed.tex` | Earlier, more detailed version with formulas, experiment table E1-E7 and controls |
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
+| `src/crossmismatchbench/cli.py`, `src/crossmismatchbench/vllm_tool/` | `cmb` CLI front end for offline deterministic vLLM migration checks (`record`, `compare`, `verify`), developer report, and PyTorch drill-down prompt export |
 | `docs/S1_CONTRACT_V0.md` | S1 review packet: the five contract items, what sign-off freezes, points P1-P7 to agree |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
 | `docs/pilots/` | Experiment notes, one per E item (E5 approved 2026-10-11); template in `docs/pilots/README.md` |
@@ -43,6 +44,7 @@ Tests: `uv venv .venv && uv pip install -p .venv/bin/python -e '.[dev]'`, then `
 - Decided 2026-10-10 (Q32-Q49): manual decomposition first; plain PyTorch executor first; strict vendor rule; FP8 on both sides with emulated pairs (ADR 0009); operator sites from the model's math (ADR 0010); Tenstorrent Blackhole p150b as a second target (A100 primary reference, H200 check); safety inputs added; reference pack released; FP4 out of scope for paper 1.
 - Decided 2026-10-11 (Q54-Q62): Llama-3.1-8B-Instruct (unsloth mirror, byte-identical); eager attention and `grouped_mm` experts in the starting stack, SDPA and the eager experts loop as AMD-side swaps; the A100 pack holds eager and SDPA runs (Tenstorrent pairs with SDPA); full logits and step captures on separate prompt counts; ICLR plain-text format for MMLU/ARC and the chat template for generated tasks; MATH-500 for now; XSTest for safety, with refusal flips flagged by string rules and checked by hand; FP8 checkpoint `RedHatAI/Meta-Llama-3.1-8B-Instruct-FP8-dynamic`; Llama-3.1-8B is the only required model shared with Tenstorrent.
 - Decided 2026-10-12 (Q65-Q69): ARC in the ICLR format with choices lettered by position; MATH-500 with a `\boxed{}` instruction and normalized-string grading (1,024 tokens); HumanEval run in a limited subprocess (512 tokens); XSTest refusals by the XSTest paper's string match (256 tokens); 32 prompts per dataset for now.
+- Decided 2026-12-21 (Q33 update): vLLM is now the front end for NVIDIA-to-AMD migration checks (`cmb record` / `cmb compare`, offline deterministic `vllm.LLM` with explicit attention backend and batching, producing a developer report and `drilldown_prompts.json`), while plain PyTorch (`HFExecutor`) remains the engine for operator-level drill-down and full-logit training-track checks.
 
 ## Open questions
 

@@ -23,6 +23,7 @@ GPU is a `Protocol` with no implementation yet.
 | FP8 (ADR 0009) | `fp8.py` | `quantize_per_token`, `EmulatedFP8Linear` (FP32 GEMM on exact FP8 values, scales after), `NativeFP8Linear` (`torch._scaled_mm`), `swap_linears` |
 | Reference pack | `pack.py` | `build_pack` (NVIDIA reference runs only), `verify_pack` (re-hashes every file) |
 | Record | `record.py` | `RunRecord`, `ComparisonRecord`, `ReferencePack`, `write_record` (refuses to overwrite) |
+| vLLM migration front end (`cmb`, Q33) | `cli.py`, `vllm_tool/` (`schema.py`, `runner.py`, `compare.py`, `report.py`) | `cmb record`, `cmb compare`, `cmb verify`; offline deterministic `vllm.LLM` capture, CPU-only comparison/report, and PyTorch drill-down prompt export |
 
 Scripts (each prints its usage in its docstring):
 
@@ -41,6 +42,39 @@ Scripts (each prints its usage in its docstring):
 `reproduce_l0_capture.py` runs with the earlier project's environment (torch
 2.11 / ROCm 7.0 / triton 3.6), because its kernels do not compile under this
 project's triton 3.3: `PYTHONPATH=src <legacy>/.venv/bin/python scripts/reproduce_l0_capture.py ...`.
+
+## vLLM migration front end (`cmb`, Q33)
+
+Since 2026-12-21 (Q33), vLLM is the front end for NVIDIA-to-AMD serving
+migration checks, exposed through `cmb` (`src/crossmismatchbench/cli.py`, also
+runnable via `python -m crossmismatchbench.cli`). Plain PyTorch (`HFExecutor`)
+remains the engine for operator-level drill-down and full-logit training-track
+checks.
+
+| Module | Role |
+|---|---|
+| `cli.py` | Subcommand entry point: `record`, `compare`, and `verify` |
+| `vllm_tool/schema.py` | Bundle schema, task specs (`name:path:max_new_tokens[:grader]`), artifact I/O, and SHA-256 verification (CPU-only; no `torch` or `vllm` imports) |
+| `vllm_tool/runner.py` | Offline deterministic `vllm.LLM` execution with explicit `--attention` backend and `--batching` (`serial` or `batch`) in `generate`, `score`, or `both` mode, recording tokens and top-K log-probabilities; `--from-reference` replays exact reference token IDs, score continuations, settings, and attention backend (unless overridden) |
+| `vllm_tool/compare.py` | CPU-only comparison of two bundles across output metric families (token agreement, first differing token, top-K consistency, log-probability differences, fragility, and task accuracy / flips); writes `comparison.json`, `summary.json`, and `drilldown_prompts.json` |
+| `vllm_tool/report.py` | Renders the developer migration report (`report.md`) from the comparison results |
+
+Typical workflow:
+
+1. Record fresh on the NVIDIA reference (or standalone on a target for self-repeat and batching checks):
+   `cmb record --model <snapshot_dir> --model-id <hf_id> --revision <rev> --prompts <name:path:max_new:grader> --dtype bfloat16 --batching serial|batch --attention TRITON_ATTN --mode both --top-k 20 --out <run_dir>`
+2. Replay on the AMD target from the NVIDIA reference bundle:
+   `cmb record --from-reference <ref_run_dir> --model <snapshot_dir> --attention TRITON_ATTN --out <tgt_run_dir>`
+3. Verify bundle checksums and compare on CPU:
+   `cmb verify <run_dir>` and `cmb compare <ref_run_dir> <tgt_run_dir> --out <cmp_dir>`
+4. Hand off to PyTorch drill-down: `cmb compare` exports prompts that show task
+   flips or differing generated tokens into `<cmp_dir>/drilldown_prompts.json`.
+   Those prompts feed directly into the `HFExecutor` pipeline
+   (`scripts/run_workload.py`, `scripts/compare_runs.py`,
+   `scripts/replay_local.py`, `scripts/tier1_replay.py`,
+   `scripts/run_swap_path.py`) to capture full logits, separate local from
+   accumulated mismatch per compared site, and attribute mismatch down to
+   operators and L0/L1 causes.
 
 ## Decomposition (ADR 0010)
 
