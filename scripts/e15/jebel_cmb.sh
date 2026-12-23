@@ -28,6 +28,9 @@ exec > >(tee "$WS/jebel_cmb.log") 2>&1
 fail() { echo "E15_JEBEL_FAIL: $*"; exit 1; }
 
 echo "== JEBEL E15 cmb start $(date -Is) host=$(hostname)"
+echo "SLURM_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK:-unset} SLURM_MEM_PER_NODE=${SLURM_MEM_PER_NODE:-unset} SLURM_MEM_PER_CPU=${SLURM_MEM_PER_CPU:-unset}"
+[ -r /sys/fs/cgroup/memory.max ] && echo "cgroup memory.max=$(cat /sys/fs/cgroup/memory.max)" || true
+free -h || true
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || fail "nvidia-smi failed (did you request 1 GPU?)"
 command -v git >/dev/null || fail "git not found"
 command -v curl >/dev/null || fail "curl not found"
@@ -86,11 +89,11 @@ export CMB_GIT_DIRTY="false"
 
 # 4. Download pinned Llama-3.1-8B-Instruct snapshot if needed, then verify SHA-256 of every weight shard.
 MODEL="$HF_HOME/hub/models--unsloth--Llama-3.1-8B-Instruct/snapshots/$MODEL_REV"
-if [ ! -f "$MODEL/config.json" ]; then
-  echo "== downloading $MODEL_ID@$MODEL_REV into $HF_HOME"
-  python - <<EOF
+if [ ! -f "$MODEL/config.json" ] || ! (cd "$MODEL" && sha256sum -c --quiet "$REPO/scripts/e15/a100_weights.sha256" 2>/dev/null); then
+  echo "== downloading $MODEL_ID@$MODEL_REV into $HF_HOME (single-threaded, low-RAM)"
+  HF_HUB_DISABLE_XET=1 python - <<EOF
 from huggingface_hub import snapshot_download
-path = snapshot_download(repo_id="$MODEL_ID", revision="$MODEL_REV")
+path = snapshot_download(repo_id="$MODEL_ID", revision="$MODEL_REV", max_workers=1)
 print("Downloaded to:", path)
 EOF
 fi
