@@ -17,15 +17,15 @@
 # 1. Copy source, scripts and workloads:
 #   ssh AMD_cluster "cd $R && mkdir -p runs/e15 && { git rev-parse HEAD; git status --porcelain src/crossmismatchbench scripts/e15 workloads/e5; } > runs/e15/a100_cmb_git.txt && tar czf - runs/e15/a100_cmb_git.txt src/crossmismatchbench workloads/e5/{mmlu32.json,mmlu32.json.manifest.json,gsm8k32-answerline.json,gsm8k32-answerline.json.manifest.json} scripts/e15/{check_a100_stack.py,setup_a100.sh,a100_version.sh,a100_cmb.sbatch,a100.lock.txt,a100_weights.sha256}" | ssh AkhmedCIAI1 "mkdir -p $W/runs/e15/a100-triton/logs && tar xzf - -C $W && echo COPY OK"
 # 2. Set up, once (about 5 GB of downloads; skip if already set up for a100.sbatch; must end E15_SETUP_OK):
-#   ssh AkhmedCIAI1 "cd $W && bash scripts/e15/setup_a100.sh"
-# 3. Submit:
+#   ssh AkhmedCIAI1 "cd $W && E15_SKIP_INPUTS_SHA=1 bash scripts/e15/setup_a100.sh"
+# 3. Submit (default E15_LOGIT_PROMPTS=all saves ~1.3 GB full logits per run; pass --export=ALL,E15_LOGIT_PROMPTS=8 for ~160 MB/run):
 #   ssh AkhmedCIAI1 "cd $W && mkdir -p runs/e15/a100-triton/logs && sbatch scripts/e15/a100_cmb.sbatch"
 # 4. Check (finished when the log shows E15_A100_CMB_DONE; any problem prints E15_FAIL):
 #   ssh AkhmedCIAI1 "squeue -u \$USER -n e15-a100-cmb; cat $W/runs/e15/a100-triton/logs/e15-a100-cmb-*.out"
-# 5. Copy back (under 100 MB) and verify:
-#   ssh AkhmedCIAI1 "cd $W/runs/e15 && tar czf - a100-triton" | ssh AMD_cluster "cd $R/runs/e15 && test ! -e a100-triton && tar xzf - && cd a100-triton && sha256sum -c --quiet SHA256SUMS && echo RESULTS OK"
+# 5. Copy back (~5 GB with E15_LOGIT_PROMPTS=all, or ~640 MB with =8) and verify:
+#   ssh AkhmedCIAI1 "cd $W/runs/e15 && tar cf - a100-triton" | ssh AMD_cluster "cd $R/runs/e15 && test ! -e a100-triton && tar xf - && cd a100-triton && sha256sum -c --quiet SHA256SUMS && echo RESULTS OK"
 # 6. On the AMD cluster (replay MI210 from the A100 reference bundles and compare):
-#   bash scripts/e15/run_mi210_triton.sh --gpu "${HIP_VISIBLE_DEVICES:-0}" --ref-root runs/e15/a100-triton
+#   bash scripts/e15/run_mi210_triton.sh --gpu "${HIP_VISIBLE_DEVICES:-0}" --ref-root runs/e15/a100-triton --out runs/e15/mi210-triton-from-a100
 set -euo pipefail
 
 # The attention backend is named, not left to vLLM: by itself vLLM takes FLASH_ATTN on an A100, and AMD's image takes
@@ -104,8 +104,8 @@ for n in 1 2; do
       --out "$OUT/$b-$n" \
       > "$OUT/$b-$n.log" 2>&1 \
       || fail "$b-$n, see $OUT/$b-$n.log"
-    grep -q "Using AttentionBackendEnum.$ATTN backend" "$OUT/$b-$n.log" \
-      || fail "$b-$n did not log the backend $ATTN"
+    grep -q "\"attention_backend\": \"$ATTN\"" "$OUT/$b-$n/record.json" \
+      || fail "$b-$n record.json does not confirm attention_backend=$ATTN"
     kv=$(grep -o "GPU KV cache size: [0-9,]*" "$OUT/$b-$n.log" | tr -cd 0-9)
     [ "${kv:-0}" -ge "$KV_NEEDED" ] \
       || fail "$b-$n: KV cache of ${kv:-unknown} tokens, want $KV_NEEDED"
