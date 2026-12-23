@@ -8,16 +8,31 @@ from __future__ import annotations
 from typing import Any, Mapping, Sequence
 
 
-def _fmt_pct(val: float | None) -> str:
+def _fmt_pct(val: float | None, missing: str = "-") -> str:
     if val is None:
-        return "-"
+        return missing
     return f"{val * 100:.2f}%"
 
 
-def _fmt_float(val: float | None, fmt: str = ".4g") -> str:
+def _fmt_float(val: float | None, fmt: str = ".4g", missing: str = "-") -> str:
     if val is None:
-        return "-"
+        return missing
     return format(val, fmt)
+
+
+def _fmt_scaled(val: float | None, scale: float, *, nonfinite: bool = False) -> str:
+    if val is None:
+        return "nonfinite" if nonfinite else "--"
+    return _fmt_float(val * scale, ".4g")
+
+
+def _fmt_val_ci(val: float | None, ci: Sequence[float] | None, *, nonfinite: bool = False) -> str:
+    if val is None:
+        return "nonfinite" if nonfinite else "--"
+    base = _fmt_float(val, ".4g")
+    if ci is not None and len(ci) == 2 and ci[0] is not None and ci[1] is not None:
+        return f"{base} [{_fmt_float(float(ci[0]), '.4g')}, {_fmt_float(float(ci[1]), '.4g')}]"
+    return base
 
 
 def _fmt_signed_pct(val: float | None) -> str:
@@ -60,11 +75,27 @@ def _stack_value(stack_diff: Sequence[Mapping[str, Any]], field: str, side: str)
 
 def _headline_verdict(summary: Mapping[str, Any]) -> str:
     overall = summary.get("overall", {})
+    logits = overall.get("logits")
     gen = overall.get("generate")
     task = overall.get("task")
     score = overall.get("score")
 
     parts: list[str] = []
+    if logits is not None:
+        nf = int(logits.get("nonfinite_target") or 0)
+        if logits.get("equal_bits_frac") is not None:
+            bit_s = f"Bit-eq {_fmt_pct(logits['equal_bits_frac'])}"
+        elif logits.get("bf16_rounded_equal_bits_frac") is not None:
+            bit_s = f"Bit-eq -- (BF16-rounded {_fmt_pct(logits['bf16_rounded_equal_bits_frac'])})"
+        else:
+            bit_s = "Bit-eq --"
+        if nf > 0 and logits.get("raw_logit_mse") is None:
+            parts.append(f"{bit_s}, nonfinite target logits ({nf})")
+        else:
+            parts.append(
+                f"{bit_s}, Logit MSE {_fmt_float(logits.get('raw_logit_mse'), missing='--')}, "
+                f"Forward KL {_fmt_float(logits.get('forward_kl'), missing='--')}"
+            )
     if gen is not None:
         eq = gen["rollout_equal"]
         cases = gen["rollout_cases"]
@@ -260,12 +291,143 @@ def render_markdown(summary: Mapping[str, Any], max_examples: int = 10) -> str:
     for grp, grp_data in by_task.items():
         row_entries.append((str(grp), grp_data))
 
+    has_logits = overall.get("logits") is not None
     has_gen = overall.get("generate") is not None
     has_task = overall.get("task") is not None
     has_score = overall.get("score") is not None
 
+    # Paper-style five metric families summary table (matches tables/main_results_full.tex).
+    lines.extend(
+        [
+            "### Five Metric Families (ICLR Paper Definitions)",
+            "",
+            "| Group | Bit-eq (%) | Logit MSE | Prob MSE (1e-7) | Forward KL (1e-3) | Top-1 (%) | Ord Top-5 (%) | Set Top-5 (%) | Ref-Seq (%) | Rollout (%) | Task Acc (Flips) |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for label, data in row_entries:
+        name_cell = f"**{label}**" if label == "overall" else _md_cell(label)
+        lg = data.get("logits")
+        sc = data.get("score")
+        gn = data.get("generate")
+        tk = data.get("task")
+        tok_view = data.get("tokens") or {}
+
+        if lg is None:
+            bit_cell = "--"
+            mse_cell = "--"
+            pmse_cell = "--"
+            kl_cell = "--"
+        else:
+            nf = int(lg.get("nonfinite_target") or 0) > 0
+            bit_cell = _fmt_pct(lg.get("equal_bits_frac"), missing="--")
+            mse_cell = _fmt_scaled(lg.get("raw_logit_mse"), 1.0, nonfinite=nf)
+            pmse_cell = _fmt_scaled(lg.get("prob_mse"), 1e7, nonfinite=nf)
+            kl_cell = _fmt_scaled(lg.get("forward_kl"), 1e3, nonfinite=nf)
+
+        topk_src = sc if sc is not None else lg
+        if topk_src is not None:
+            top1_cell = _fmt_pct(topk_src.get("top1_frac"), missing="--")
+            ord5_cell = _fmt_pct(topk_src.get("ord5_frac"), missing="--")
+            set5_cell = _fmt_pct(topk_src.get("set5_frac"), missing="--")
+        else:
+            top1_cell = ord5_cell = set5_cell = "--"
+
+        ref_seq_frac = (
+            sc.get("ref_input_seq_equal_frac")
+            if sc is not None and "ref_input_seq_equal_frac" in sc
+            else tok_view.get("ref_input_seq_equal_frac")
+        )
+        ref_seq_cell = _fmt_pct(ref_seq_frac, missing="--")
+
+        rollout_frac = gn.get("rollout_equal_frac") if gn is not None else tok_view.get("rollout_equal_frac")
+        rollout_cell = _fmt_pct(rollout_frac, missing="--")
+
+        if tk is not None:
+            task_cell = (
+                f"{_fmt_pct(tk['reference_acc'])} -> {_fmt_pct(tk['target_acc'])} "
+                f"({tk['total_flips']}: {tk['flips_lost']}L/{tk['flips_gained']}G)"
+            )
+        else:
+            task_cell = "--"
+
+        lines.append(
+            f"| {name_cell} | {bit_cell} | {mse_cell} | {pmse_cell} | {kl_cell} | "
+            f"{top1_cell} | {ord5_cell} | {set5_cell} | {ref_seq_cell} | {rollout_cell} | {task_cell} |"
+        )
+
+    five_family_notes: list[str] = [
+        "Same Greedy Token on fixed reference inputs equals `Top-1 (%)`."
+    ]
+    if not has_logits:
+        five_family_notes.append(
+            "Full-vocabulary logits (`probe_logits.safetensors`) were not captured on this pair, "
+            "so Families 1 and 2 show `--`; pass `--logit-prompts all` (or `N`) to `cmb record` to enable them."
+        )
+    else:
+        overall_lg = overall["logits"]
+        if overall_lg.get("equal_bits_frac") is None:
+            r_dt = overall_lg.get("native_dtype_ref", "unknown")
+            t_dt = overall_lg.get("native_dtype_tgt", "unknown")
+            bf16_frac = overall_lg.get("bf16_rounded_equal_bits_frac")
+            bf16_note = (
+                f" BF16-rounded Bit-eq (overall): {_fmt_pct(bf16_frac)}."
+                if bf16_frac is not None
+                else ""
+            )
+            five_family_notes.append(
+                f"`Bit-eq (%)` shows `--` because native logit dtypes differ (`{r_dt}` vs `{t_dt}`).{bf16_note}"
+            )
+        if overall_lg.get("cases", 0) < overall.get("prompts", 0):
+            five_family_notes.append(
+                f"Families 1 and 2 are pooled over the {overall_lg['cases']}/{overall['prompts']} probe prompt(s) "
+                f"saved in `probe_logits.safetensors` ({overall_lg['positions']:,} positions, V={overall_lg['vocab']:,})."
+            )
+    lines.extend(["", "_" + " ".join(five_family_notes) + "_", ""])
+
+    if has_logits:
+        lines.extend(
+            [
+                "### Full-Vocabulary Logit Statistics & 95% Paired Bootstrap CIs",
+                "",
+                "| Group | Cases | Positions | Elements (N*V) | All Bits Equal | Nonfinite Target | Raw Logit MSE [95% CI] | Prob MSE [95% CI] | Forward KL [95% CI] |",
+                "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for label, data in row_entries:
+            name_cell = f"**{label}**" if label == "overall" else _md_cell(label)
+            lg = data.get("logits")
+            if lg is None:
+                lines.append(f"| {name_cell} | -- | -- | -- | -- | -- | -- | -- | -- |")
+                continue
+            nf_cnt = int(lg.get("nonfinite_target") or 0)
+            nf_flag = nf_cnt > 0
+            all_eq = lg.get("all_bits_equal")
+            all_eq_cell = "--" if all_eq is None else ("yes" if all_eq else "no")
+            mse_ci = _fmt_val_ci(lg.get("raw_logit_mse"), lg.get("raw_logit_mse_ci95"), nonfinite=nf_flag)
+            pmse_ci = _fmt_val_ci(lg.get("prob_mse"), lg.get("prob_mse_ci95"), nonfinite=nf_flag)
+            kl_ci = _fmt_val_ci(lg.get("forward_kl"), lg.get("forward_kl_ci95"), nonfinite=nf_flag)
+            lines.append(
+                f"| {name_cell} | {lg['cases']} | {lg['positions']:,} | {lg['elements']:,} | "
+                f"{all_eq_cell} | {nf_cnt} | {mse_ci} | {pmse_ci} | {kl_ci} |"
+            )
+        overall_lg = overall["logits"]
+        dt_note = (
+            f"Native dtypes: `{overall_lg.get('native_dtype_ref', 'unknown')}` (reference) vs "
+            f"`{overall_lg.get('native_dtype_tgt', 'unknown')}` (target). "
+            "Intervals are 95% case-level paired bootstrap CIs computed in float64."
+        )
+        if overall_lg.get("bf16_rounded_equal_bits_frac") is not None:
+            bf16_parts = [f"overall {_fmt_pct(overall_lg['bf16_rounded_equal_bits_frac'])}"]
+            for grp, grp_data in by_task.items():
+                glg = grp_data.get("logits")
+                if glg is not None and glg.get("bf16_rounded_equal_bits_frac") is not None:
+                    bf16_parts.append(f"{grp} {_fmt_pct(glg['bf16_rounded_equal_bits_frac'])}")
+            dt_note += " BF16-rounded Bit-eq: " + ", ".join(bf16_parts) + "."
+        lines.extend(["", f"_{dt_note}_", ""])
+
     if has_gen or has_task:
-        lines.append("### Generate Mode & Task Outcomes (L5)")
+        lines.append("### Generate Mode & Task Outcomes (L5 — Supplementary Diagnostics)")
         lines.append("")
         headers = ["Group", "Prompts"]
         align = ["---", "---:"]
@@ -309,7 +471,7 @@ def render_markdown(summary: Mapping[str, Any], max_examples: int = 10) -> str:
         k_val = overall["score"].get("k", 20)
         lines.extend(
             [
-                f"### Score Mode Log-Probabilities & Top-{k_val} Agreement (L4)",
+                f"### Score Mode Top-{k_val} & Fragility Diagnostics (L4 — Supplementary Diagnostics)",
                 "",
                 "| Group | Positions | Top-1 Match | Ord-5 / Set-5 | Exact Top-K | Max Abs LP Diff | Mean / P95 Abs LP Diff | Top-K Approx KL | Fragility Gap (Top-1 Changed vs Equal) |",
                 "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -418,7 +580,7 @@ def render_markdown(summary: Mapping[str, Any], max_examples: int = 10) -> str:
 
 
 def render_terminal_summary(summary: Mapping[str, Any]) -> str:
-    """Render a concise 10-15 line plain-text summary for stdout after `cmb compare`."""
+    """Render a concise plain-text five-family summary for stdout after `cmb compare`."""
     kind = str(summary.get("kind", "unknown"))
     labels = list(summary.get("labels") or ())
     model = summary.get("model") or {}
@@ -435,45 +597,98 @@ def render_terminal_summary(summary: Mapping[str, Any]) -> str:
 
     lines = [
         f"CrossMismatchBench vLLM Compare [{kind}]",
-        f"Model:      {model_id} ({rev_short})",
-        f"Runs:       {ref_run} ({ref_dev}) -> {tgt_run} ({tgt_dev})",
-        f"Labels:     {'; '.join(labels) if labels else 'none'}",
+        f"Model:        {model_id} ({rev_short})",
+        f"Runs:         {ref_run} ({ref_dev}) -> {tgt_run} ({tgt_dev})",
+        f"Labels:       {'; '.join(labels) if labels else 'none'}",
     ]
 
+    logits = overall.get("logits")
+    score = overall.get("score")
     gen = overall.get("generate")
+    task = overall.get("task")
+
+    # Family 1: Bitwise equality
+    if logits is None:
+        lines.append("Bitwise (F1): not captured (pass --logit-prompts)")
+    elif logits.get("equal_bits_frac") is not None:
+        lines.append(
+            f"Bitwise (F1): {_fmt_pct(logits['equal_bits_frac'])} equal bits "
+            f"({logits['equal_bits']:,}/{logits['elements']:,}), "
+            f"all_bits_equal={logits['all_bits_equal']}"
+        )
+    else:
+        bf16_frac = logits.get("bf16_rounded_equal_bits_frac")
+        bf16_txt = f", BF16-rounded {_fmt_pct(bf16_frac)}" if bf16_frac is not None else ""
+        lines.append(
+            f"Bitwise (F1): -- (dtype {logits.get('native_dtype_ref')} vs "
+            f"{logits.get('native_dtype_tgt')}{bf16_txt})"
+        )
+
+    # Family 2: Full-vocabulary logit differences
+    if logits is not None:
+        nf = int(logits.get("nonfinite_target") or 0)
+        nf_flag = nf > 0
+        lines.append(
+            f"Logits (F2):  Logit MSE {_fmt_val_ci(logits.get('raw_logit_mse'), logits.get('raw_logit_mse_ci95'), nonfinite=nf_flag)}, "
+            f"Prob MSE {_fmt_val_ci(logits.get('prob_mse'), logits.get('prob_mse_ci95'), nonfinite=nf_flag)}, "
+            f"Forward KL {_fmt_val_ci(logits.get('forward_kl'), logits.get('forward_kl_ci95'), nonfinite=nf_flag)}, "
+            f"nonfinite={nf}"
+        )
+
+    # Family 3: Top-K consistency
+    if score is not None:
+        k_val = score.get("k", 20)
+        lines.append(
+            f"Top-K (F3):   top-1 {_fmt_pct(score['top1_frac'])} ({score['top1']}/{score['positions']}), "
+            f"ord-5 {_fmt_pct(score['ord5_frac'])}, set-5 {_fmt_pct(score['set5_frac'])}, "
+            f"exact top-{k_val} {_fmt_pct(score['exact_topk_frac'])}"
+        )
+    elif logits is not None:
+        lines.append(
+            f"Top-K (F3):   top-1 {_fmt_pct(logits['top1_frac'])} ({logits['top1']}/{logits['positions']}), "
+            f"ord-5 {_fmt_pct(logits['ord5_frac'])}, set-5 {_fmt_pct(logits['set5_frac'])} (probe subset)"
+        )
+
+    # Family 4: Token agreement
+    tok_parts: list[str] = []
+    if score is not None:
+        same_tok = score.get("same_greedy_token", score["top1"])
+        same_frac = score.get("same_greedy_token_frac", score["top1_frac"])
+        tok_parts.append(f"same greedy {_fmt_pct(same_frac)} ({same_tok}/{score['positions']})")
+        if "ref_input_seq_equal_frac" in score:
+            tok_parts.append(
+                f"ref-seq {_fmt_pct(score['ref_input_seq_equal_frac'])} "
+                f"({score['ref_input_seq_equal']}/{score['ref_input_seq_cases']})"
+            )
     if gen is not None:
         div_n = gen.get("diverged_cases", gen["rollout_cases"] - gen["rollout_equal"])
         med = gen.get("diverged_median_first_divergence")
-        med_s = f", median first mismatch pos {med:g}" if div_n and med is not None else ""
-        lines.append(
-            f"Generate:   {gen['rollout_equal']}/{gen['rollout_cases']} identical replies "
-            f"({_fmt_pct(gen['rollout_equal_frac'])}){med_s}"
+        med_s = f", med first pos {med:g}" if div_n and med is not None else ""
+        tok_parts.append(
+            f"rollout {_fmt_pct(gen['rollout_equal_frac'])} "
+            f"({gen['rollout_equal']}/{gen['rollout_cases']}{med_s})"
         )
+    if tok_parts:
+        lines.append(f"Tokens (F4):  {', '.join(tok_parts)}")
 
-    task = overall.get("task")
+    # Family 5: Task accuracy & flips
     if task is not None:
         lines.append(
-            f"Task (L5):  ref {_fmt_pct(task['reference_acc'])} vs tgt {_fmt_pct(task['target_acc'])} "
+            f"Task (F5):    ref {_fmt_pct(task['reference_acc'])} vs tgt {_fmt_pct(task['target_acc'])} "
             f"({_fmt_signed_pct(task['acc_delta'])}), flips: {task['total_flips']} "
             f"({task['flips_lost']} lost, {task['flips_gained']} gained)"
         )
 
-    score = overall.get("score")
+    # Supplementary score-mode diagnostics
     if score is not None:
-        k_val = score.get("k", 20)
         lines.append(
-            f"Score (L4): top-1 {_fmt_pct(score['top1_frac'])} ({score['top1']}/{score['positions']}), "
-            f"ord-5 {_fmt_pct(score['ord5_frac'])}, set-5 {_fmt_pct(score['set5_frac'])}, "
-            f"exact top-{k_val} {_fmt_pct(score['exact_topk_frac'])}"
-        )
-        lines.append(
-            f"Log-probs:  max |diff| {_fmt_float(score.get('max_abs_logprob_diff'))}, "
+            f"Log-probs (top-K): max |diff| {_fmt_float(score.get('max_abs_logprob_diff'))}, "
             f"mean {_fmt_float(score.get('mean_abs_logprob_diff'))}, "
             f"p95 {_fmt_float(score.get('p95_abs_logprob_diff'))}, "
             f"top-K approx KL {_fmt_float(score.get('topk_kl_approx_mean'))}"
         )
         lines.append(
-            f"Fragility:  median ref top1-top2 gap {_fmt_float(score.get('fragility_median_gap_flipped'))} "
+            f"Fragility:    median ref top1-top2 gap {_fmt_float(score.get('fragility_median_gap_flipped'))} "
             f"(top-1 changed, n={score.get('top1_flipped_positions', 0)}) vs "
             f"{_fmt_float(score.get('fragility_median_gap_equal'))} "
             f"(equal, n={score.get('top1_equal_positions', 0)})"
@@ -483,6 +698,12 @@ def render_terminal_summary(summary: Mapping[str, Any]) -> str:
         items = list(by_task.items())
         for grp, data in items[:4]:
             segs: list[str] = []
+            if data.get("logits") is not None:
+                lg = data["logits"]
+                segs.append(
+                    f"bit-eq {_fmt_pct(lg.get('equal_bits_frac'), missing='--')} "
+                    f"mse {_fmt_float(lg.get('raw_logit_mse'), missing='--')}"
+                )
             if data.get("generate") is not None:
                 g = data["generate"]
                 segs.append(f"replies {g['rollout_equal']}/{g['rollout_cases']}")
@@ -498,6 +719,6 @@ def render_terminal_summary(summary: Mapping[str, Any]) -> str:
 
     dd_count = int(summary.get("drilldown_count", 0))
     lines.append(
-        f"Drill-down: {dd_count} prompt(s) -> drilldown_prompts.json (full report: report.md)"
+        f"Drill-down:   {dd_count} prompt(s) -> drilldown_prompts.json (full report: report.md)"
     )
     return "\n".join(lines)

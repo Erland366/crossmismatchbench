@@ -20,6 +20,7 @@ from .schema import (
     TOP_K_PAD_ID,
     load_run_bundle,
     load_topk_safetensors,
+    safe_key,
 )
 
 WORKLOAD_SETTINGS: tuple[str, ...] = (
@@ -698,6 +699,7 @@ def _score_prompt_stats(
         "k": int(k),
         "positions": int(positions),
         "top1": int(top1),
+        "all_top1_equal": bool(top1 == positions and positions > 0),
         "ord5": int(ord5),
         "set5": int(set5),
         "ord_k": int(ord_k),
@@ -726,6 +728,11 @@ def _aggregate_score(
     set_k = sum(int(score_per_prompt[pid]["set_k"]) for pid in scored)
     exact_topk = sum(int(score_per_prompt[pid]["exact_topk_positions"]) for pid in scored)
 
+    scored_with_pos = [pid for pid in scored if int(score_per_prompt[pid]["positions"]) > 0]
+    ref_input_seq_cases = len(scored_with_pos)
+    ref_input_seq_equal = sum(1 for pid in scored_with_pos if score_per_prompt[pid]["all_top1_equal"])
+    ref_input_seq_equal_frac = float(ref_input_seq_equal / ref_input_seq_cases) if ref_input_seq_cases else 0.0
+
     all_diffs: list[float] = []
     all_kls: list[float] = []
     all_gaps_flipped: list[float] = []
@@ -738,12 +745,18 @@ def _aggregate_score(
         all_gaps_equal.extend(row["gaps_equal"])
 
     denom = float(positions) if positions > 0 else 1.0
+    top1_frac = float(top1 / denom) if positions else 0.0
     diffs_arr = np.asarray(all_diffs, dtype=np.float64)
     return {
         "k": k,
         "positions": int(positions),
         "top1": int(top1),
-        "top1_frac": float(top1 / denom) if positions else 0.0,
+        "top1_frac": top1_frac,
+        "same_greedy_token": int(top1),
+        "same_greedy_token_frac": top1_frac,
+        "ref_input_seq_equal": int(ref_input_seq_equal),
+        "ref_input_seq_cases": int(ref_input_seq_cases),
+        "ref_input_seq_equal_frac": ref_input_seq_equal_frac,
         "ord5": int(ord5),
         "ord5_frac": float(ord5 / denom) if positions else 0.0,
         "set5": int(set5),
@@ -765,6 +778,194 @@ def _aggregate_score(
     }
 
 
+def _aggregate_tokens(
+    gen_agg: Mapping[str, Any] | None,
+    score_agg: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    if gen_agg is None and score_agg is None:
+        return None
+    out: dict[str, Any] = {}
+    if score_agg is not None:
+        out.update(
+            {
+                "same_greedy_token": score_agg["same_greedy_token"],
+                "same_greedy_token_positions": score_agg["positions"],
+                "same_greedy_token_frac": score_agg["same_greedy_token_frac"],
+                "ref_input_seq_equal": score_agg["ref_input_seq_equal"],
+                "ref_input_seq_cases": score_agg["ref_input_seq_cases"],
+                "ref_input_seq_equal_frac": score_agg["ref_input_seq_equal_frac"],
+            }
+        )
+    if gen_agg is not None:
+        out.update(
+            {
+                "rollout_equal": gen_agg["rollout_equal"],
+                "rollout_cases": gen_agg["rollout_cases"],
+                "rollout_equal_frac": gen_agg["rollout_equal_frac"],
+                "rollout_median_first_divergence": gen_agg["rollout_median_first_divergence"],
+                "diverged_cases": gen_agg["diverged_cases"],
+                "diverged_median_first_divergence": gen_agg["diverged_median_first_divergence"],
+                "ref_truncated": gen_agg["ref_truncated"],
+                "tgt_truncated": gen_agg["tgt_truncated"],
+            }
+        )
+    return out
+
+
+def _finite_float_or_none(val: Any) -> float | None:
+    if val is None:
+        return None
+    f = float(val)
+    return f if np.isfinite(f) else None
+
+
+def _finite_ci_or_none(ci: Any) -> list[float] | None:
+    if not isinstance(ci, (list, tuple)) or len(ci) != 2:
+        return None
+    lo, hi = float(ci[0]), float(ci[1])
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return None
+    return [lo, hi]
+
+
+def _dtype_label(dt: Any) -> str:
+    s = str(dt)
+    return s[len("torch.") :] if s.startswith("torch.") else s
+
+
+def _compare_probe_logits(
+    ref_path: Path,
+    tgt_path: Path,
+    prompt_ids: Sequence[str],
+    group_order: Sequence[str],
+    group_to_pids: Mapping[str, Sequence[str]],
+    *,
+    boot: int = 10000,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any] | None]]:
+    """Compute ICLR Families 1 & 2 (plus probe top-K cross-check) from `probe_logits.safetensors`."""
+    import torch
+    from safetensors.torch import load_file as torch_load_file
+
+    from ..metrics import logit_case_stats, summarize
+
+    ref_logits = torch_load_file(str(ref_path))
+    tgt_logits = torch_load_file(str(tgt_path))
+
+    if sorted(ref_logits) != sorted(tgt_logits):
+        only_ref = sorted(set(ref_logits) - set(tgt_logits))[:5]
+        only_tgt = sorted(set(tgt_logits) - set(ref_logits))[:5]
+        raise ValueError(
+            "probe_logits.safetensors keys differ between runs "
+            f"(only in reference: {only_ref}, only in target: {only_tgt})"
+        )
+    if not ref_logits:
+        raise ValueError("probe_logits.safetensors contains no tensors")
+
+    key_to_pid = {safe_key(pid): pid for pid in prompt_ids}
+    unknown_keys = [k for k in sorted(ref_logits) if k not in key_to_pid]
+    if unknown_keys:
+        raise ValueError(
+            f"probe_logits.safetensors contains keys not in inputs.json prompts: {unknown_keys[:5]}"
+        )
+
+    probe_pids = [pid for pid in prompt_ids if safe_key(pid) in ref_logits]
+    int_views = {
+        torch.float16: torch.int16,
+        torch.float32: torch.int32,
+        torch.float64: torch.int64,
+    }
+
+    per_case: dict[str, dict[str, Any]] = {}
+    ref_dtypes: dict[str, str] = {}
+    tgt_dtypes: dict[str, str] = {}
+    vocab_size: int | None = None
+
+    for pid in probe_pids:
+        key = safe_key(pid)
+        zr = ref_logits[key].contiguous()
+        zt = tgt_logits[key].contiguous()
+        if zr.dim() != 2 or zr.shape[0] == 0:
+            raise ValueError(f"{pid}: probe logits must have shape [positions > 0, vocab], got {tuple(zr.shape)}")
+        stats: dict[str, Any] = dict(logit_case_stats(zr, zt))
+        if vocab_size is None:
+            vocab_size = int(stats["vocab"])
+        elif int(stats["vocab"]) != vocab_size:
+            raise ValueError(
+                f"{pid}: probe logits vocab size {stats['vocab']} differs from previous {vocab_size}"
+            )
+
+        if zr.dtype == zt.dtype:
+            if zr.dtype in int_views:
+                iv = int_views[zr.dtype]
+                stats["equal_bits"] = int((zr.view(iv) == zt.view(iv)).sum())
+        else:
+            stats["equal_bits"] = None
+            stats["bf16_rounded_equal_bits"] = int(
+                (zr.to(torch.bfloat16).contiguous().view(torch.int16)
+                 == zt.to(torch.bfloat16).contiguous().view(torch.int16)).sum()
+            )
+
+        per_case[pid] = stats
+        ref_dtypes[pid] = _dtype_label(zr.dtype)
+        tgt_dtypes[pid] = _dtype_label(zt.dtype)
+
+    def _pool(pids: Sequence[str]) -> dict[str, Any] | None:
+        subset_pids = [pid for pid in pids if pid in per_case]
+        if not subset_pids:
+            return None
+        subset = {pid: dict(per_case[pid]) for pid in subset_pids}
+        # Ensure summarize sees consistent native equal_bits availability across the subset.
+        has_native_bits = all(subset[pid]["equal_bits"] is not None for pid in subset_pids)
+        if not has_native_bits:
+            for pid in subset_pids:
+                subset[pid]["equal_bits"] = None
+
+        raw = summarize(subset, boot=boot, seed=20260820)
+        v = int(subset[subset_pids[0]]["vocab"])
+        elements = int(raw["elements"])
+        r_dts = sorted({ref_dtypes[pid] for pid in subset_pids})
+        t_dts = sorted({tgt_dtypes[pid] for pid in subset_pids})
+
+        pooled: dict[str, Any] = {
+            "cases": int(raw["cases"]),
+            "positions": int(raw["positions"]),
+            "vocab": v,
+            "elements": elements,
+            "equal_bits": int(raw["equal_bits"]) if has_native_bits else None,
+            "equal_bits_frac": float(raw["equal_bits_frac"]) if has_native_bits else None,
+            "all_bits_equal": bool(raw["all_bits_equal"]) if has_native_bits else None,
+            "native_dtype_ref": r_dts[0] if len(r_dts) == 1 else ",".join(r_dts),
+            "native_dtype_tgt": t_dts[0] if len(t_dts) == 1 else ",".join(t_dts),
+            "raw_logit_mse": _finite_float_or_none(raw.get("raw_logit_mse")),
+            "raw_logit_mse_ci95": _finite_ci_or_none(raw.get("raw_logit_mse_ci95")),
+            "prob_mse": _finite_float_or_none(raw.get("prob_mse")),
+            "prob_mse_ci95": _finite_ci_or_none(raw.get("prob_mse_ci95")),
+            "forward_kl": _finite_float_or_none(raw.get("forward_kl")),
+            "forward_kl_ci95": _finite_ci_or_none(raw.get("forward_kl_ci95")),
+            "nonfinite_target": int(raw["nonfinite_target"]),
+            "top1": int(raw["top1"]),
+            "top1_frac": float(raw["top1_frac"]),
+            "ord5": int(raw["ord5"]),
+            "ord5_frac": float(raw["ord5_frac"]),
+            "set5": int(raw["set5"]),
+            "set5_frac": float(raw["set5_frac"]),
+        }
+
+        if not has_native_bits and all("bf16_rounded_equal_bits" in subset[pid] for pid in subset_pids):
+            bf16_eq = sum(int(subset[pid]["bf16_rounded_equal_bits"]) for pid in subset_pids)
+            pooled["bf16_rounded_equal_bits"] = int(bf16_eq)
+            pooled["bf16_rounded_equal_bits_frac"] = float(bf16_eq / elements) if elements > 0 else 0.0
+
+        return pooled
+
+    overall_logits = _pool(probe_pids)
+    assert overall_logits is not None
+    by_task_logits: dict[str, dict[str, Any] | None] = {
+        grp: _pool(group_to_pids[grp]) for grp in group_order
+    }
+    return overall_logits, by_task_logits
+
+
 def _float_dict(src: Mapping[str, Any], keys: Sequence[str]) -> dict[str, float]:
     out: dict[str, float] = {}
     for k in keys:
@@ -782,6 +983,7 @@ def compare_vllm_runs(
     kind: str = "auto",
     verify: bool = True,
     max_examples: int = 10,
+    boot: int = 10000,
 ) -> dict[str, Any]:
     """Compare two recorded vLLM run directories and write all comparison artifacts.
 
@@ -791,6 +993,8 @@ def compare_vllm_runs(
     - `report.md` (developer-facing Markdown report)
     - `drilldown_prompts.json` (ordered prompts for PyTorch drill-down)
     """
+    if boot < 1:
+        raise ValueError(f"boot must be >= 1, got {boot}")
     ref_dir = Path(ref_dir)
     tgt_dir = Path(tgt_dir)
     out_dir = Path(out_dir)
@@ -845,6 +1049,11 @@ def compare_vllm_runs(
     has_tgt_task = tgt["task_scores"] is not None
     if has_ref_task != has_tgt_task:
         raise ValueError("task_scores.json exists on only one run")
+
+    has_ref_probe = ref["probe_logits_path"] is not None
+    has_tgt_probe = tgt["probe_logits_path"] is not None
+    if has_ref_probe != has_tgt_probe:
+        raise ValueError("probe_logits.safetensors exists on only one run")
 
     if has_ref_gen:
         if set(ref["tokens"]) != ref_id_set or set(tgt["tokens"]) != ref_id_set:
@@ -973,6 +1182,19 @@ def compare_vllm_runs(
             t_ids, t_lps = tgt_score_lp[pid]
             score_per_prompt[pid] = _score_prompt_stats(pid, r_ids, r_lps, t_ids, t_lps)
 
+    # Full-vocabulary probe logits (Families 1 & 2, L4).
+    overall_logits: dict[str, Any] | None = None
+    by_task_logits: dict[str, dict[str, Any] | None] = {grp: None for grp in group_order}
+    if has_ref_probe:
+        overall_logits, by_task_logits = _compare_probe_logits(
+            ref["probe_logits_path"],
+            tgt["probe_logits_path"],
+            prompt_ids,
+            group_order,
+            group_to_pids,
+            boot=boot,
+        )
+
     # Aggregate overall and per-task-group metrics.
     overall_gen = _aggregate_generate(prompt_ids, gen_per_prompt) if gen_per_prompt is not None else None
     overall_task = (
@@ -981,10 +1203,13 @@ def compare_vllm_runs(
         else None
     )
     overall_score = _aggregate_score(prompt_ids, score_per_prompt) if score_per_prompt is not None else None
+    overall_tokens = _aggregate_tokens(overall_gen, overall_score)
 
     overall: dict[str, Any] = {
         "prompts": len(prompt_ids),
+        "logits": overall_logits,
         "generate": overall_gen,
+        "tokens": overall_tokens,
         "task": overall_task,
         "score": overall_score,
     }
@@ -992,15 +1217,19 @@ def compare_vllm_runs(
     by_task: dict[str, dict[str, Any]] = {}
     for grp in group_order:
         grp_pids = group_to_pids[grp]
+        grp_gen = _aggregate_generate(grp_pids, gen_per_prompt) if gen_per_prompt is not None else None
+        grp_score = _aggregate_score(grp_pids, score_per_prompt) if score_per_prompt is not None else None
         by_task[grp] = {
             "prompts": len(grp_pids),
-            "generate": _aggregate_generate(grp_pids, gen_per_prompt) if gen_per_prompt is not None else None,
+            "logits": by_task_logits[grp],
+            "generate": grp_gen,
+            "tokens": _aggregate_tokens(grp_gen, grp_score),
             "task": (
                 _aggregate_task(grp_pids, task_per_prompt, ref["task_scores"], tgt["task_scores"], gen_per_prompt)
                 if has_ref_task
                 else None
             ),
-            "score": _aggregate_score(grp_pids, score_per_prompt) if score_per_prompt is not None else None,
+            "score": grp_score,
         }
 
     # Build ordered drill-down list: task flips lost, task flips gained, then remaining diverged prompts.
@@ -1113,21 +1342,52 @@ def compare_vllm_runs(
     from ..metrics import FamilyResult, MetricFamily
 
     families: list[FamilyResult] = []
-    if overall_gen is not None:
-        tok_vals = _float_dict(
-            overall_gen,
+    if overall_logits is not None and overall_logits.get("equal_bits") is not None:
+        bit_vals = _float_dict(
+            overall_logits,
             (
-                "rollout_equal",
-                "rollout_cases",
-                "rollout_equal_frac",
-                "rollout_median_first_divergence",
-                "diverged_cases",
-                "diverged_median_first_divergence",
-                "ref_truncated",
-                "tgt_truncated",
+                "equal_bits",
+                "equal_bits_frac",
+                "all_bits_equal",
+                "elements",
+                "positions",
             ),
         )
-        families.append(FamilyResult(MetricFamily.TOKENS, Level.L5_WORKLOAD, tok_vals))
+        families.append(FamilyResult(MetricFamily.BITWISE, Level.L4_LOGITS, bit_vals))
+
+    if overall_logits is not None or overall_score is not None:
+        val_vals: dict[str, float] = {}
+        if overall_score is not None:
+            val_vals.update(
+                _float_dict(
+                    overall_score,
+                    (
+                        "positions",
+                        "max_abs_logprob_diff",
+                        "mean_abs_logprob_diff",
+                        "p95_abs_logprob_diff",
+                        "topk_kl_approx_mean",
+                        "exact_topk_frac",
+                    ),
+                )
+            )
+        if overall_logits is not None:
+            val_vals.update(
+                _float_dict(
+                    overall_logits,
+                    (
+                        "positions",
+                        "elements",
+                        "raw_logit_mse",
+                        "prob_mse",
+                        "forward_kl",
+                        "nonfinite_target",
+                    ),
+                )
+            )
+        if val_vals:
+            families.append(FamilyResult(MetricFamily.VALUES, Level.L4_LOGITS, val_vals))
+
     if overall_score is not None:
         topk_vals = _float_dict(
             overall_score,
@@ -1152,18 +1412,55 @@ def compare_vllm_runs(
             ),
         )
         families.append(FamilyResult(MetricFamily.TOP_K, Level.L4_LOGITS, topk_vals))
-        val_vals = _float_dict(
-            overall_score,
+    elif overall_logits is not None:
+        topk_vals = _float_dict(
+            overall_logits,
             (
                 "positions",
-                "max_abs_logprob_diff",
-                "mean_abs_logprob_diff",
-                "p95_abs_logprob_diff",
-                "topk_kl_approx_mean",
-                "exact_topk_frac",
+                "top1",
+                "top1_frac",
+                "ord5",
+                "ord5_frac",
+                "set5",
+                "set5_frac",
             ),
         )
-        families.append(FamilyResult(MetricFamily.VALUES, Level.L4_LOGITS, val_vals))
+        families.append(FamilyResult(MetricFamily.TOP_K, Level.L4_LOGITS, topk_vals))
+
+    if overall_gen is not None or overall_score is not None:
+        tok_vals: dict[str, float] = {}
+        if overall_gen is not None:
+            tok_vals.update(
+                _float_dict(
+                    overall_gen,
+                    (
+                        "rollout_equal",
+                        "rollout_cases",
+                        "rollout_equal_frac",
+                        "rollout_median_first_divergence",
+                        "diverged_cases",
+                        "diverged_median_first_divergence",
+                        "ref_truncated",
+                        "tgt_truncated",
+                    ),
+                )
+            )
+        if overall_score is not None:
+            tok_vals.update(
+                _float_dict(
+                    overall_score,
+                    (
+                        "same_greedy_token",
+                        "same_greedy_token_frac",
+                        "ref_input_seq_equal",
+                        "ref_input_seq_cases",
+                        "ref_input_seq_equal_frac",
+                    ),
+                )
+            )
+        if tok_vals:
+            families.append(FamilyResult(MetricFamily.TOKENS, Level.L5_WORKLOAD, tok_vals))
+
     if overall_task is not None:
         task_vals = _float_dict(
             overall_task,

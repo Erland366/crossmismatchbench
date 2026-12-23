@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pytest
+import torch
 
 from crossmismatchbench.cli import main as cli_main
 from crossmismatchbench.levels import Vendor
@@ -179,6 +180,31 @@ class FakeVLLMBackend:
             out[p.id] = rows
         return out
 
+    def score_with_logits(
+        self,
+        prompts: Sequence[VLLMPrompt],
+        top_k: int,
+        seed: int,
+        logit_prompt_ids: frozenset[str],
+    ) -> tuple[dict[str, list[list[tuple[int, float]] | None]], dict[str, torch.Tensor]]:
+        score_out = self.score(prompts, top_k=top_k, seed=seed)
+        vocab = 16
+        full_logits: dict[str, torch.Tensor] = {}
+        for p in prompts:
+            if p.id not in logit_prompt_ids:
+                continue
+            rows = score_out[p.id]
+            mat = torch.full((len(rows), vocab), -8.0, dtype=torch.bfloat16)
+            for pos, entries in enumerate(rows):
+                if not entries:
+                    continue
+                for tid, lp in entries:
+                    mat[pos, int(tid)] = torch.tensor(lp + 5.0, dtype=torch.bfloat16)
+            if self._lp_delta != 0.0:
+                mat[:, 0] = torch.tensor(-8.0 + self._lp_delta * 10.0, dtype=torch.bfloat16)
+            full_logits[p.id] = mat
+        return score_out, full_logits
+
     def environment(self) -> dict[str, str]:
         return dict(self._env)
 
@@ -319,29 +345,52 @@ def test_end_to_end_record_replay_compare_and_drilldown(tmp_path: Path) -> None:
             tokenizer=tok,
         )
 
-    # 3. Compare A100 vs MI210
+    # 3. Compare A100 vs MI210 (all five ICLR paper metric families)
     cmp_dir = tmp_path / "cmp-a100-vs-mi210"
-    summary = compare_vllm_runs(ref_dir, tgt_dir, cmp_dir)
+    summary = compare_vllm_runs(ref_dir, tgt_dir, cmp_dir, boot=200)
 
     assert summary["kind"] == "matched"
     assert any("matched attention: TRITON_ATTN" in lbl for lbl in summary["labels"])
     assert any("vllm commit differs" in lbl for lbl in summary["labels"])
+    # Family 1 (Bitwise) & Family 2 (Logit differences) on full-vocab BF16 logits
+    logits_ov = summary["overall"]["logits"]
+    assert logits_ov is not None
+    assert logits_ov["cases"] == 4
+    assert logits_ov["positions"] == 8
+    assert logits_ov["vocab"] == 16
+    assert 0.0 < logits_ov["equal_bits_frac"] < 1.0
+    assert logits_ov["all_bits_equal"] is False
+    assert logits_ov["raw_logit_mse"] > 0.0
+    assert logits_ov["prob_mse"] > 0.0
+    assert logits_ov["forward_kl"] > 0.0
+    assert len(logits_ov["raw_logit_mse_ci95"]) == 2
+    assert len(logits_ov["forward_kl_ci95"]) == 2
+    assert logits_ov["nonfinite_target"] == 0
+    # Family 4 (Token agreement): fixed-input sequence match + rollout match
     assert summary["overall"]["generate"]["rollout_equal"] == 3
     assert summary["overall"]["generate"]["rollout_cases"] == 4
+    assert summary["overall"]["score"]["same_greedy_token"] == 7
+    assert summary["overall"]["score"]["ref_input_seq_equal"] == 3
+    assert summary["overall"]["score"]["ref_input_seq_cases"] == 4
+    # Family 5 (Task accuracy & flips)
     assert summary["overall"]["task"]["flips_lost"] == 1
     assert summary["overall"]["task"]["flips_gained"] == 0
     assert summary["overall"]["task"]["flipped_ids"] == ["gsm8k/0"]
     assert summary["by_task"]["mmlu"]["generate"]["rollout_equal"] == 2
     assert summary["by_task"]["gsm8k"]["task"]["flips_lost"] == 1
+    assert summary["by_task"]["gsm8k"]["logits"]["cases"] == 2
     assert summary["overall"]["score"]["top1_flipped_positions"] == 1
     # Fragility: the flipped position had ref gap 0.04, smaller than equal positions
     assert summary["overall"]["score"]["fragility_median_gap_flipped"] == pytest.approx(0.04, abs=1e-6)
     assert summary["overall"]["score"]["fragility_median_gap_equal"] > 0.5
 
-    # Verify all 4 output files
+    # Verify all 4 output files and all 5 MetricFamily entries in ComparisonRecord
     comp_rec = read_record(cmp_dir / "comparison.json")
     assert comp_rec["kind"] == "ComparisonRecord"
+    fam_names = {f["family"] for f in comp_rec["families"]}
+    assert fam_names == {"bitwise", "values", "top_k", "tokens", "task"}
     report_md = (cmp_dir / "report.md").read_text()
+    assert "Five Metric Families" in report_md
     assert "TRITON_ATTN" in report_md
     assert "gsm8k/0" in report_md
     assert "drilldown_prompts.json" in report_md
@@ -353,7 +402,11 @@ def test_end_to_end_record_replay_compare_and_drilldown(tmp_path: Path) -> None:
 
     # Verify terminal summary & CLI commands (`verify`, `report`, `compare`)
     term = render_terminal_summary(summary)
-    assert "matched" in term
+    assert "Bitwise (F1):" in term
+    assert "Logits (F2):" in term
+    assert "Top-K (F3):" in term
+    assert "Tokens (F4):" in term
+    assert "Task (F5):" in term
     assert cli_main(["verify", str(ref_dir)]) == 0
     assert cli_main(["report", str(cmp_dir)]) == 0
     assert cli_main(["report", str(cmp_dir), "--markdown"]) == 0
@@ -419,11 +472,37 @@ def test_classification_modes_and_continuations_from(tmp_path: Path) -> None:
         tokenizer=tok,
     )
 
-    rep_cmp = compare_vllm_runs(s1, s2, tmp_path / "cmp-repeat")
+    rep_cmp = compare_vllm_runs(s1, s2, tmp_path / "cmp-repeat", boot=100)
     assert rep_cmp["kind"] == "self_repeat"
     assert rep_cmp["overall"]["score"]["exact_topk_frac"] == 1.0
+    assert rep_cmp["overall"]["logits"]["all_bits_equal"] is True
+    assert rep_cmp["overall"]["logits"]["raw_logit_mse"] == 0.0
+    assert rep_cmp["overall"]["logits"]["forward_kl"] == 0.0
 
-    cal_cmp = compare_vllm_runs(s1, b1, tmp_path / "cmp-cal")
+    # Also test --logit-prompts 0 (top-K only mode)
+    no_lp_1 = tmp_path / "a100-nolp-1"
+    no_lp_2 = tmp_path / "a100-nolp-2"
+    for out in (no_lp_1, no_lp_2):
+        record_vllm(
+            VLLMConfig(
+                model_path=model_dir,
+                out_dir=out,
+                tasks=(TaskSpec("mmlu", mmlu, 1, "mmlu"),),
+                batching="serial",
+                attention="FLASH_ATTN",
+                top_k=4,
+                logit_prompts=0,
+            ),
+            backend_factory=lambda _: FakeVLLMBackend(
+                device_name="NVIDIA A100-SXM4-40GB", cuda="12.8", attention_backend="FLASH_ATTN"
+            ),
+            tokenizer=tok,
+        )
+    nolp_cmp = compare_vllm_runs(no_lp_1, no_lp_2, tmp_path / "cmp-nolp", boot=100)
+    assert nolp_cmp["overall"]["logits"] is None
+    assert "not captured" in render_terminal_summary(nolp_cmp)
+
+    cal_cmp = compare_vllm_runs(s1, b1, tmp_path / "cmp-cal", boot=100)
     assert cal_cmp["kind"] == "calibration"
     assert any("calibration:" in lbl for lbl in cal_cmp["labels"])
     assert cal_cmp["overall"]["score"]["positions"] == 8

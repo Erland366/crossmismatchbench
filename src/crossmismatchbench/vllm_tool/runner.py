@@ -29,6 +29,7 @@ from ..workload import Capture, InputSet, Mode, Outputs, Workload
 from .schema import (
     GEN_LOGPROBS_FILE,
     INPUTS_FILE,
+    PROBE_LOGITS_FILE,
     PROMPTS_META_FILE,
     RECORD_FILE,
     SCORE_LOGPROBS_FILE,
@@ -44,7 +45,10 @@ from .schema import (
     load_prompt_file,
     load_run_bundle,
     pack_topk_arrays,
+    parse_logit_prompts_spec,
+    safe_key,
     save_topk_safetensors,
+    select_logit_prompt_ids,
     tokenize_prompt_entry,
     write_sha256sums,
 )
@@ -65,6 +69,7 @@ _CONFIG_DEFAULTS: dict[str, Any] = {
     "enable_prefix_caching": False,
     "seed": 0,
     "temperature": 0.0,
+    "logit_prompts": None,
 }
 
 _PROMPT_STRUCTURAL_KEYS = frozenset(
@@ -99,6 +104,7 @@ class VLLMConfig:
     enable_prefix_caching: bool = False
     seed: int = 0
     temperature: float = 0.0
+    logit_prompts: int | None = None
     vendor: Vendor | None = None
     device_name: str | None = None
     generation: str | None = None
@@ -121,6 +127,7 @@ class VLLMConfig:
             object.__setattr__(self, "role", RunRole(self.role))
         if isinstance(self.vendor, str):
             object.__setattr__(self, "vendor", Vendor(self.vendor))
+        object.__setattr__(self, "logit_prompts", parse_logit_prompts_spec(self.logit_prompts))
         object.__setattr__(self, "explicit_fields", frozenset(self.explicit_fields))
 
         if self.from_reference is None and not self.tasks:
@@ -492,6 +499,43 @@ class LiveVLLMBackend:
 
         self.kv_cache_tokens = _query_kv_cache_tokens(self._llm)
 
+    def _find_model_runner(self) -> Any:
+        """Locate the in-process vLLM V1 GPUModelRunner for full-logit capture."""
+        engine = getattr(self._llm, "llm_engine", None)
+        if engine is None:
+            raise RuntimeError(
+                "cannot locate vLLM llm_engine for full-logit capture; "
+                "pass --logit-prompts 0 to disable full-vocabulary logit capture"
+            )
+
+        engine_core = getattr(engine, "engine_core", None)
+        inner_core = getattr(engine_core, "engine_core", None)
+        executors: list[Any] = []
+        for candidate in (inner_core, engine_core, engine):
+            if candidate is None:
+                continue
+            executor = getattr(candidate, "model_executor", None)
+            if executor is not None and executor not in executors:
+                executors.append(executor)
+
+        for executor in executors:
+            driver = getattr(executor, "driver_worker", None)
+            if driver is None:
+                continue
+            worker = getattr(driver, "worker", None)
+            for holder in (worker, driver):
+                if holder is None:
+                    continue
+                runner = getattr(holder, "model_runner", None)
+                if runner is not None:
+                    return runner
+
+        raise RuntimeError(
+            "cannot locate in-process vLLM V1 model_runner for full-logit capture "
+            "(ensure VLLM_ENABLE_V1_MULTIPROCESSING=0 and tensor_parallel_size=1, "
+            "or pass --logit-prompts 0 to disable full-vocabulary logit capture)"
+        )
+
     def generate(
         self,
         prompts: Sequence[VLLMPrompt],
@@ -565,6 +609,261 @@ class LiveVLLMBackend:
                 )
             results[p.id] = _dump_vllm_logprobs(out.prompt_logprobs[start:end])
         return results
+
+    def score_with_logits(
+        self,
+        prompts: Sequence[VLLMPrompt],
+        top_k: int,
+        seed: int,
+        logit_prompt_ids: frozenset[str],
+    ) -> tuple[dict[str, list[list[tuple[int, float]] | None]], dict[str, Any]]:
+        if not logit_prompt_ids:
+            return self.score(prompts, top_k=top_k, seed=seed), {}
+
+        results: dict[str, list[list[tuple[int, float]] | None]] = {}
+        active: list[VLLMPrompt] = []
+        for p in prompts:
+            if not p.score_continuation:
+                results[p.id] = []
+            else:
+                active.append(p)
+        if not active:
+            return results, {}
+
+        active_by_id = {p.id: p for p in active}
+        missing_active = sorted(logit_prompt_ids - set(active_by_id))
+        if missing_active:
+            raise ValueError(
+                f"logit_prompt_ids contains prompt(s) without score_continuation: {missing_active[:5]!r}"
+            )
+        wanted_ids = [p.id for p in active if p.id in logit_prompt_ids]
+        wanted_set = frozenset(wanted_ids)
+
+        model_runner = self._find_model_runner()
+        for attr in ("_get_prompt_logprobs_dict", "num_prompt_logprobs", "requests", "model"):
+            if not hasattr(model_runner, attr):
+                raise RuntimeError(
+                    f"vLLM model_runner ({type(model_runner).__name__}) is missing {attr!r}; "
+                    "native full-logit capture requires vLLM V1 in-process execution "
+                    "(or pass --logit-prompts 0)"
+                )
+        if not hasattr(model_runner.model, "compute_logits"):
+            raise RuntimeError(
+                f"vLLM model ({type(model_runner.model).__name__}) is missing 'compute_logits'; "
+                "cannot capture full-vocabulary logits (or pass --logit-prompts 0)"
+            )
+        if not hasattr(self._llm, "_add_request"):
+            raise RuntimeError(
+                f"vLLM LLM ({type(self._llm).__name__}) is missing '_add_request'; "
+                "cannot map requests for full-vocabulary logit capture (or pass --logit-prompts 0)"
+            )
+
+        score_inputs = [
+            {"prompt_token_ids": list(p.input_ids) + list(p.score_continuation)}
+            for p in active
+        ]
+        params = self._SamplingParams(
+            temperature=0.0,
+            seed=seed,
+            max_tokens=1,
+            prompt_logprobs=top_k,
+        )
+
+        orig_add_request = self._llm._add_request
+        orig_get_plp = model_runner._get_prompt_logprobs_dict
+        had_add_in_dict = "_add_request" in getattr(self._llm, "__dict__", {})
+        had_plp_in_dict = "_get_prompt_logprobs_dict" in getattr(model_runner, "__dict__", {})
+
+        add_idx = 0
+        req_targets: dict[Any, tuple[str, int, int]] = {}
+        captured_chunks: dict[str, list[tuple[int, int, Any]]] = {pid: [] for pid in wanted_ids}
+
+        def _wrapped_add_request(*args: Any, **kwargs: Any) -> Any:
+            nonlocal add_idx
+            req_id = orig_add_request(*args, **kwargs)
+            if req_id is None:
+                raise RuntimeError(
+                    "vLLM _add_request returned None; cannot map request ID for full-logit capture"
+                )
+            if add_idx >= len(active):
+                raise RuntimeError(
+                    f"vLLM _add_request called more times ({add_idx + 1}) than active prompts ({len(active)})"
+                )
+            prompt = active[add_idx]
+            add_idx += 1
+            if prompt.id in wanted_set:
+                if len(prompt.input_ids) < 1:
+                    raise ValueError(
+                        f"prompt {prompt.id!r}: input_ids must be non-empty for full-logit capture"
+                    )
+                want_start = len(prompt.input_ids) - 1
+                want_end = want_start + len(prompt.score_continuation)
+                req_targets[req_id] = (prompt.id, want_start, want_end)
+            return req_id
+
+        def _wrapped_get_plp(
+            hidden_states: Any,
+            num_scheduled_tokens: Mapping[str, int],
+            *args: Any,
+            **kwargs: Any,
+        ) -> Any:
+            call_queue: list[tuple[Any, int, int]] = []
+            for req_id, _num_plp in model_runner.num_prompt_logprobs.items():
+                num_tokens = num_scheduled_tokens.get(req_id)
+                if num_tokens is None:
+                    continue
+                req = model_runner.requests[req_id]
+                if req.prompt_token_ids is None:
+                    continue
+                num_prompt_tokens = len(req.prompt_token_ids)
+                start_idx = req.num_computed_tokens
+                start_tok = start_idx + 1
+                num_remaining = num_prompt_tokens - start_tok
+                num_logits = num_tokens if num_tokens <= num_remaining else num_remaining
+                if num_logits <= 0:
+                    continue
+                call_queue.append((req_id, start_idx, num_logits))
+
+            queue_pos = 0
+            orig_compute_logits = model_runner.model.compute_logits
+            had_compute_in_dict = "compute_logits" in getattr(model_runner.model, "__dict__", {})
+
+            def _wrapped_compute_logits(
+                prompt_hidden_states: Any,
+                *cl_args: Any,
+                **cl_kwargs: Any,
+            ) -> Any:
+                nonlocal queue_pos
+                logits = orig_compute_logits(prompt_hidden_states, *cl_args, **cl_kwargs)
+                if queue_pos >= len(call_queue):
+                    raise RuntimeError(
+                        "compute_logits called more times than scheduled prompt-logprob entries"
+                    )
+                req_id, start_idx, num_logits = call_queue[queue_pos]
+                queue_pos += 1
+                if logits is None or logits.shape[0] != num_logits:
+                    got_shape = None if logits is None else tuple(logits.shape)
+                    raise RuntimeError(
+                        f"prompt-logprob compute_logits shape mismatch for req {req_id!r}: "
+                        f"expected first dim {num_logits}, got {got_shape}"
+                    )
+                target = req_targets.get(req_id)
+                if target is not None:
+                    pid, want_start, want_end = target
+                    ov_start = max(start_idx, want_start)
+                    ov_end = min(start_idx + num_logits, want_end)
+                    if ov_end > ov_start:
+                        chunk = (
+                            logits[ov_start - start_idx : ov_end - start_idx]
+                            .detach()
+                            .cpu()
+                            .contiguous()
+                        )
+                        captured_chunks[pid].append(
+                            (ov_start - want_start, ov_end - want_start, chunk)
+                        )
+                return logits
+
+            model_runner.model.compute_logits = _wrapped_compute_logits
+            try:
+                plp_dict = orig_get_plp(hidden_states, num_scheduled_tokens, *args, **kwargs)
+            finally:
+                if had_compute_in_dict:
+                    model_runner.model.compute_logits = orig_compute_logits
+                elif "compute_logits" in getattr(model_runner.model, "__dict__", {}):
+                    delattr(model_runner.model, "compute_logits")
+
+            if queue_pos != len(call_queue):
+                raise RuntimeError(
+                    f"prompt-logprob compute_logits call count mismatch: "
+                    f"consumed {queue_pos} of {len(call_queue)} queued entries"
+                )
+            return plp_dict
+
+        self._llm._add_request = _wrapped_add_request
+        model_runner._get_prompt_logprobs_dict = _wrapped_get_plp
+        try:
+            outputs = self._llm.generate(score_inputs, params)
+        finally:
+            if had_add_in_dict:
+                self._llm._add_request = orig_add_request
+            elif "_add_request" in getattr(self._llm, "__dict__", {}):
+                delattr(self._llm, "_add_request")
+            if had_plp_in_dict:
+                model_runner._get_prompt_logprobs_dict = orig_get_plp
+            elif "_get_prompt_logprobs_dict" in getattr(model_runner, "__dict__", {}):
+                delattr(model_runner, "_get_prompt_logprobs_dict")
+
+        for p, out in zip(active, outputs):
+            start = len(p.input_ids)
+            end = start + len(p.score_continuation)
+            if out.prompt_logprobs is None or len(out.prompt_logprobs) < end:
+                got = 0 if out.prompt_logprobs is None else len(out.prompt_logprobs)
+                raise RuntimeError(
+                    f"prompt {p.id!r}: expected at least {end} prompt_logprobs entries, got {got}"
+                )
+            results[p.id] = _dump_vllm_logprobs(out.prompt_logprobs[start:end])
+
+        full_logits: dict[str, Any] = {}
+        for pid in wanted_ids:
+            prompt = active_by_id[pid]
+            expected_len = len(prompt.score_continuation)
+            chunks = sorted(captured_chunks[pid], key=lambda item: (item[0], item[1]))
+            if not chunks:
+                raise RuntimeError(
+                    f"prompt {pid!r}: captured 0 full-logit chunks (expected {expected_len} positions)"
+                )
+            cursor = 0
+            tensors: list[Any] = []
+            for s, e, tensor in chunks:
+                if s != cursor:
+                    raise RuntimeError(
+                        f"prompt {pid!r}: non-contiguous logit capture at position {cursor}, "
+                        f"got chunk [{s}, {e})"
+                    )
+                if e - s != tensor.shape[0]:
+                    raise RuntimeError(
+                        f"prompt {pid!r}: chunk tensor length {tensor.shape[0]} != slice length {e - s}"
+                    )
+                tensors.append(tensor)
+                cursor = e
+            if cursor != expected_len:
+                raise RuntimeError(
+                    f"prompt {pid!r}: incomplete logit capture: got {cursor} positions, expected {expected_len}"
+                )
+            assembled = tensors[0] if len(tensors) == 1 else self._torch.cat(tensors, dim=0)
+            full_logits[pid] = assembled.contiguous()
+
+        # Self-verify captured full logits against vLLM's own top-1 prompt_logprobs.
+        for pid in wanted_ids:
+            rows = results[pid]
+            tensor = full_logits[pid]
+            if len(rows) != tensor.shape[0]:
+                raise RuntimeError(
+                    f"prompt {pid!r}: score_logprobs length ({len(rows)}) != "
+                    f"full_logits length ({tensor.shape[0]})"
+                )
+            for pos, row in enumerate(rows):
+                if not row:
+                    raise RuntimeError(
+                        f"prompt {pid!r} pos {pos}: empty score_logprobs row during full-logit verification"
+                    )
+                tid = int(row[0][0])
+                row_f = tensor[pos].float()
+                if tid < 0 or tid >= row_f.shape[0]:
+                    raise RuntimeError(
+                        f"prompt {pid!r} pos {pos}: top-1 token id {tid} out of range for vocab {row_f.shape[0]}"
+                    )
+                tid_val = float(row_f[tid].item())
+                max_val = float(row_f.max().item())
+                if not (abs(tid_val - max_val) <= 1e-5):
+                    raise RuntimeError(
+                        f"prompt {pid!r} pos {pos}: captured full-logit top-1 mismatch "
+                        f"(score_logprobs top-1 token {tid} has logit {tid_val:.6f}, "
+                        f"full-logit max is {max_val:.6f})"
+                    )
+
+        return results, full_logits
 
     def environment(self) -> dict[str, str]:
         torch = self._torch
@@ -670,6 +969,7 @@ def score_vllm_run(
     gen_lp_by_id: Mapping[str, tuple[np.ndarray, np.ndarray]] | None,
     tokenizer: Any,
     eos_ids: set[int] | frozenset[int],
+    full_logits_by_id: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Score every prompt with a configured grader using `crossmismatchbench.tasks`."""
     from .. import tasks as cmb_tasks
@@ -685,25 +985,32 @@ def score_vllm_run(
         if grader in ("mmlu", "arc"):
             n_choices = 4 if grader == "mmlu" else int(p.meta["n_choices"])
             choice_ids = cmb_tasks.letter_ids(tokenizer, n_choices)
-            pair: tuple[np.ndarray, np.ndarray] | None = None
             if (
-                score_lp_by_id is not None
-                and p.id in score_lp_by_id
-                and score_lp_by_id[p.id][0].shape[0] > 0
+                full_logits_by_id is not None
+                and p.id in full_logits_by_id
+                and full_logits_by_id[p.id].shape[0] > 0
             ):
-                pair = score_lp_by_id[p.id]
-            elif (
-                gen_lp_by_id is not None
-                and p.id in gen_lp_by_id
-                and gen_lp_by_id[p.id][0].shape[0] > 0
-            ):
-                pair = gen_lp_by_id[p.id]
-            if pair is None:
-                raise ValueError(
-                    f"prompt {p.id!r}: {grader} scoring requires position-0 logprobs "
-                    "from score or generate mode"
-                )
-            pred = score_mc_from_topk(pair[0][0], pair[1][0], choice_ids)
+                pred = cmb_tasks.mc_prediction(full_logits_by_id[p.id][0], choice_ids)
+            else:
+                pair: tuple[np.ndarray, np.ndarray] | None = None
+                if (
+                    score_lp_by_id is not None
+                    and p.id in score_lp_by_id
+                    and score_lp_by_id[p.id][0].shape[0] > 0
+                ):
+                    pair = score_lp_by_id[p.id]
+                elif (
+                    gen_lp_by_id is not None
+                    and p.id in gen_lp_by_id
+                    and gen_lp_by_id[p.id][0].shape[0] > 0
+                ):
+                    pair = gen_lp_by_id[p.id]
+                if pair is None:
+                    raise ValueError(
+                        f"prompt {p.id!r}: {grader} scoring requires position-0 logprobs "
+                        "from score or generate mode"
+                    )
+                pred = score_mc_from_topk(pair[0][0], pair[1][0], choice_ids)
             gold = p.meta["answer"]
             entry: dict[str, Any] = {
                 "pred": pred,
@@ -1189,6 +1496,26 @@ def _collect_token_strings(
     return out
 
 
+def _select_run_logit_prompt_ids(
+    resolved: VLLMConfig,
+    score_prompts: Sequence[VLLMPrompt],
+    ref_bundle: Mapping[str, Any] | None,
+) -> list[str]:
+    if resolved.mode not in ("both", "score"):
+        return []
+    if ref_bundle is not None and not _is_explicit(resolved, "logit_prompts"):
+        ref_inputs = ref_bundle["inputs"]
+        if "logit_prompt_ids" in ref_inputs and ref_inputs["logit_prompt_ids"] is not None:
+            valid_ids = {p.id for p in score_prompts if p.score_continuation}
+            return list(
+                dict.fromkeys(str(pid) for pid in ref_inputs["logit_prompt_ids"] if str(pid) in valid_ids)
+            )
+        if ref_bundle.get("probe_logits_path") is not None:
+            return select_logit_prompt_ids(score_prompts, None)
+        return []
+    return select_logit_prompt_ids(score_prompts, resolved.logit_prompts)
+
+
 def _load_default_tokenizer(model_path: Path) -> Any:
     from transformers import AutoTokenizer
 
@@ -1302,9 +1629,34 @@ def record_vllm(
             replace(p, score_continuation=tuple(tokens_by_id[p.id])) for p in prompts
         ]
 
+    logit_prompt_ids = _select_run_logit_prompt_ids(resolved, score_prompts, ref_bundle)
+    full_logits: dict[str, Any] = {}
+
     if resolved.mode in ("both", "score"):
         t0 = time.monotonic()
-        score_out = backend.score(score_prompts, top_k=resolved.top_k, seed=resolved.seed)
+        if logit_prompt_ids:
+            if hasattr(backend, "score_with_logits"):
+                score_out, raw_full_logits = backend.score_with_logits(
+                    score_prompts,
+                    top_k=resolved.top_k,
+                    seed=resolved.seed,
+                    logit_prompt_ids=frozenset(logit_prompt_ids),
+                )
+                missing_logits = [pid for pid in logit_prompt_ids if pid not in raw_full_logits]
+                if missing_logits:
+                    raise RuntimeError(
+                        f"backend.score_with_logits missing full logits for {len(missing_logits)} prompt(s), "
+                        f"first missing: {missing_logits[:5]!r}"
+                    )
+                full_logits = {pid: raw_full_logits[pid] for pid in logit_prompt_ids}
+            else:
+                raise RuntimeError(
+                    f"full-vocabulary logit capture requested for {len(logit_prompt_ids)} prompt(s), "
+                    f"but backend {type(backend).__name__} does not implement score_with_logits; "
+                    "pass logit_prompts=0 (--logit-prompts 0) to disable full-logit capture"
+                )
+        else:
+            score_out = backend.score(score_prompts, top_k=resolved.top_k, seed=resolved.seed)
         score_s = time.monotonic() - t0
         score_lp_packed = {}
         for p in score_prompts:
@@ -1324,6 +1676,7 @@ def record_vllm(
             gen_lp_packed,
             tokenizer,
             eos_ids,
+            full_logits_by_id=full_logits or None,
         )
         if computed:
             task_scores = computed
@@ -1460,6 +1813,10 @@ def record_vllm(
     env["requested_attention"] = str(resolved.attention or "auto")
     env["attention_backend"] = resolved_attn
     env["required_kv_tokens"] = str(required_kv_tokens)
+    env["logit_prompts_spec"] = (
+        "all" if resolved.logit_prompts is None else str(resolved.logit_prompts)
+    )
+    env["logit_prompts_saved"] = str(len(full_logits))
     env["from_reference"] = str(config.from_reference) if config.from_reference is not None else ""
     env["reference_run_id"] = (
         str(ref_bundle["record"]["run_id"]) if ref_bundle is not None else ""
@@ -1484,6 +1841,7 @@ def record_vllm(
             for p in score_prompts
             if p.score_continuation
         },
+        "logit_prompt_ids": list(full_logits.keys()),
         "max_new_tokens": {p.id: p.max_new_tokens for p in score_prompts},
         "task_groups": {p.id: p.task_group for p in score_prompts},
         "graders": {p.id: p.grader for p in score_prompts},
@@ -1508,6 +1866,16 @@ def record_vllm(
         score_lp_path = out_dir / SCORE_LOGPROBS_FILE
         save_topk_safetensors(score_lp_packed, score_lp_path)
 
+    probe_logits_path: Path | None = None
+    if full_logits:
+        from safetensors.torch import save_file as torch_save_file
+
+        probe_logits_path = out_dir / PROBE_LOGITS_FILE
+        torch_save_file(
+            {safe_key(pid): tensor.contiguous().cpu() for pid, tensor in full_logits.items()},
+            str(probe_logits_path),
+        )
+
     task_scores_path: Path | None = None
     if task_scores is not None:
         task_scores_path = out_dir / TASK_SCORES_FILE
@@ -1521,7 +1889,7 @@ def record_vllm(
         tokens=tokens_path,
         top_k=primary_topk,
         task_scores=task_scores_path,
-        probe_logits=None,
+        probe_logits=probe_logits_path,
         captures=None,
     )
 
@@ -1532,7 +1900,7 @@ def record_vllm(
         model=ModelSpec(hf_id=model_id, revision=revision),
         stack=stack,
         workload=workload,
-        capture=Capture(probe_prompts=0, steps=(), logit_prompts=0),
+        capture=Capture(probe_prompts=0, steps=(), logit_prompts=len(full_logits)),
         swaps=(),
         environment=env,
         outputs=outputs,

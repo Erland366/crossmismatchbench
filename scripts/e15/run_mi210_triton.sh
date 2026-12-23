@@ -22,6 +22,8 @@ OUT_EXPLICIT=0
 REF_ROOT=""
 FROM_REF=""
 ATTN="TRITON_ATTN"
+LOGIT_PROMPTS="all"
+LOGIT_PROMPTS_EXPLICIT=0
 MODEL_ID="unsloth/Llama-3.1-8B-Instruct"
 MODEL_REV="4699cc75b550f9c6f3173fb80f4703b62d946aa5"
 HF_CACHE="${HF_HOME:-/vast/users/qirong.ho/.cache/huggingface}"
@@ -54,6 +56,9 @@ while [ "$#" -gt 0 ]; do
     --attention)
       [ "$#" -ge 2 ] || fail "--attention requires an argument"
       ATTN="$2"; shift 2 ;;
+    --logit-prompts)
+      [ "$#" -ge 2 ] || fail "--logit-prompts requires an argument"
+      LOGIT_PROMPTS="$2"; LOGIT_PROMPTS_EXPLICIT=1; shift 2 ;;
     --model)
       [ "$#" -ge 2 ] || fail "--model requires an argument"
       MODEL="$2"; shift 2 ;;
@@ -88,12 +93,17 @@ record_from_ref() {
   [ -d "$ref_dir" ] || fail "reference run directory not found: $ref_dir"
   [ ! -e "$tgt_dir" ] || fail "refusing to overwrite existing output: $tgt_dir"
   cmb_host verify "$ref_dir" || fail "reference bundle failed verify: $ref_dir"
+  local extra_args=()
+  if [ "$LOGIT_PROMPTS_EXPLICIT" -eq 1 ]; then
+    extra_args=(--logit-prompts "$LOGIT_PROMPTS")
+  fi
   echo "== replay $tag (from $ref_dir -> $tgt_dir, attention=$ATTN, gpu=$GPU)"
   gpu-run --gpu "$GPU" --log "e15_mi210_triton_${tag}" --image vllm -- \
     python3 -m crossmismatchbench.cli record \
       --from-reference "$ref_dir" \
       --model "$MODEL" \
       --attention "$ATTN" \
+      "${extra_args[@]}" \
       --out "$tgt_dir" \
     || fail "record failed for $tag"
   cmb_host verify "$tgt_dir" || fail "target bundle failed verify: $tgt_dir"
@@ -125,6 +135,7 @@ record_fresh() {
       --attention "$ATTN" \
       --mode both \
       --top-k 20 \
+      --logit-prompts "$LOGIT_PROMPTS" \
       "${extra_args[@]}" \
       --out "$tgt_dir" \
     || fail "record failed for $tag"

@@ -55,9 +55,9 @@ checks.
 |---|---|
 | `cli.py` | Subcommand entry point: `record`, `compare`, and `verify` |
 | `vllm_tool/schema.py` | Bundle schema, task specs (`name:path:max_new_tokens[:grader]`), artifact I/O, and SHA-256 verification (CPU-only; no `torch` or `vllm` imports) |
-| `vllm_tool/runner.py` | Offline deterministic `vllm.LLM` execution with explicit `--attention` backend and `--batching` (`serial` or `batch`) in `generate`, `score`, or `both` mode, recording tokens and top-K log-probabilities; `--from-reference` replays exact reference token IDs, score continuations, settings, and attention backend (unless overridden) |
-| `vllm_tool/compare.py` | CPU-only comparison of two bundles across output metric families (token agreement, first differing token, top-K consistency, log-probability differences, fragility, and task accuracy / flips); writes `comparison.json`, `summary.json`, and `drilldown_prompts.json` |
-| `vllm_tool/report.py` | Renders the developer migration report (`report.md`) from the comparison results |
+| `vllm_tool/runner.py` | Offline deterministic `vllm.LLM` execution with explicit `--attention` backend and `--batching` (`serial` or `batch`) in `generate`, `score`, or `both` mode, recording tokens, top-K log-probabilities, and native full-vocabulary logits (`probe_logits.safetensors`, `--logit-prompts all` by default, captured via the in-process V1 `GPUModelRunner` with zero perturbation); `--from-reference` replays exact reference token IDs, score continuations, logit prompt set, settings, and attention backend (unless overridden) |
+| `vllm_tool/compare.py` | CPU-only comparison of two bundles across all five ICLR paper metric families (bitwise equality, raw-logit/prob MSE & forward KL with 95% paired bootstrap CIs, top-K consistency, fixed-input & rollout token agreement, and task accuracy / flips) plus top-K log-prob & fragility diagnostics; writes `comparison.json`, `summary.json`, and `drilldown_prompts.json` |
+| `vllm_tool/report.py` | Renders the developer migration report (`report.md`) with a paper-style five-family summary table, 95% CIs, stack diff, changed/flipped prompt snippets, and PyTorch drill-down handoff |
 
 Typical workflow:
 

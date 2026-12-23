@@ -32,6 +32,7 @@ set -euo pipefail
 # ROCM_ATTN. TRITON_ATTN is one algorithm, in one unchanged source file, that both have. The comparison is fair only if
 # the MI210 runs also use --attention TRITON_ATTN with VLLM_ROCM_USE_AITER=0 (set by containers/run.conf).
 ATTN=TRITON_ATTN
+LOGIT_PROMPTS="${E15_LOGIT_PROMPTS:-all}"
 # With room for all 64 requests at full length (6,270 prompt + 16,416 new tokens, rounded up to blocks), no request is
 # ever evicted and computed again, so 40 GB against 64 GB of memory does not change the batches.
 KV_NEEDED=24000
@@ -98,6 +99,7 @@ for n in 1 2; do
       --attention "$ATTN" \
       --mode both \
       --top-k 20 \
+      --logit-prompts "$LOGIT_PROMPTS" \
       "${EXTRA_ARGS[@]}" \
       --out "$OUT/$b-$n" \
       > "$OUT/$b-$n.log" 2>&1 \

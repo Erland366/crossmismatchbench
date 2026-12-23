@@ -30,6 +30,7 @@ PROMPTS_META_FILE = "prompts_meta.json"
 TOKEN_STRINGS_FILE = "token_strings.json"
 GEN_LOGPROBS_FILE = "gen_logprobs.safetensors"
 SCORE_LOGPROBS_FILE = "score_logprobs.safetensors"
+PROBE_LOGITS_FILE = "probe_logits.safetensors"
 TASK_SCORES_FILE = "task_scores.json"
 SHA256SUMS_FILE = "SHA256SUMS"
 
@@ -103,6 +104,47 @@ class VLLMPrompt:
     grader: str | None = None
     score_continuation: tuple[int, ...] = ()
     meta: dict[str, Any] = field(default_factory=dict)
+
+
+def parse_logit_prompts_spec(raw: str | int | None) -> int | None:
+    """Parse `--logit-prompts`: 'all' (or None) -> None (every prompt), 0 -> none, N > 0 -> first N per task."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"logit_prompts must be 'all' or a non-negative integer, got {raw!r}")
+    if isinstance(raw, int):
+        if raw < 0:
+            raise ValueError(f"logit_prompts must be >= 0, got {raw}")
+        return raw
+    s = str(raw).strip().lower()
+    if s in ("all", "none_limit"):
+        return None
+    try:
+        n = int(s)
+    except ValueError as exc:
+        raise ValueError(f"logit_prompts must be 'all' or a non-negative integer, got {raw!r}") from exc
+    if n < 0:
+        raise ValueError(f"logit_prompts must be >= 0, got {n}")
+    return n
+
+
+def select_logit_prompt_ids(prompts: Sequence[VLLMPrompt], limit_per_task: int | None) -> list[str]:
+    """Select prompt IDs for full-vocabulary logit capture (in prompt order)."""
+    if limit_per_task == 0:
+        return []
+    counts: dict[str, int] = {}
+    selected: list[str] = []
+    for p in prompts:
+        if not p.score_continuation:
+            continue
+        if limit_per_task is None:
+            selected.append(p.id)
+            continue
+        c = counts.get(p.task_group, 0)
+        if c < limit_per_task:
+            selected.append(p.id)
+            counts[p.task_group] = c + 1
+    return selected
 
 
 def infer_vendor_and_generation(
@@ -315,6 +357,7 @@ def load_run_bundle(run_dir: Path, verify: bool = True) -> dict[str, Any]:
     task_scores = json.loads(scores_path.read_text()) if scores_path.exists() else None
     gen_lp_path = run_dir / GEN_LOGPROBS_FILE
     score_lp_path = run_dir / SCORE_LOGPROBS_FILE
+    probe_logits_path = run_dir / PROBE_LOGITS_FILE
 
     return {
         "run_dir": run_dir,
@@ -326,5 +369,6 @@ def load_run_bundle(run_dir: Path, verify: bool = True) -> dict[str, Any]:
         "task_scores": task_scores,
         "gen_logprobs_path": gen_lp_path if gen_lp_path.exists() else None,
         "score_logprobs_path": score_lp_path if score_lp_path.exists() else None,
+        "probe_logits_path": probe_logits_path if probe_logits_path.exists() else None,
         "verified_files": verified_files,
     }
