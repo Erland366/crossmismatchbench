@@ -1,11 +1,13 @@
 """Command-line interface (`cmb`) for CrossMismatchBench's vLLM migration front end.
 
 Subcommands:
-    cmb record   Record a deterministic offline vLLM run (fresh or --from-reference)
-    cmb compare  Compare two recorded vLLM runs and write comparison.json, summary.json,
-                 report.md, and drilldown_prompts.json
-    cmb verify   Verify SHA256SUMS and print a concise summary of a recorded run bundle
-    cmb report   Print the terminal summary or Markdown report from a comparison dir
+    cmb record       Record a deterministic offline vLLM run (fresh or --from-reference)
+    cmb compare      Compare two recorded vLLM runs and write comparison.json, summary.json,
+                     report.md, and drilldown_prompts.json
+    cmb verify       Verify SHA256SUMS and print a concise summary of a recorded run bundle
+    cmb report       Print the terminal summary or Markdown report from a comparison dir
+    cmb drilldown    Summarize an existing replay.json or run PyTorch site-level local replay
+    cmb eval-kernel  Evaluate a drop-in linear_override kernel on Tier 1 and/or Tier 2
 """
 
 from __future__ import annotations
@@ -19,6 +21,12 @@ from typing import Sequence
 from .levels import Vendor
 from .record import RunRole
 from .vllm_tool.compare import VALID_KINDS, compare_vllm_runs
+from .vllm_tool.drilldown_bridge import (
+    render_drilldown_terminal,
+    render_eval_kernel_terminal,
+    run_drilldown,
+    run_eval_kernel,
+)
 from .vllm_tool.report import render_markdown, render_terminal_summary
 from .vllm_tool.runner import VALID_BATCHING, VLLMConfig, record_vllm
 from .vllm_tool.schema import (
@@ -160,6 +168,65 @@ def _build_parser() -> argparse.ArgumentParser:
     rep_p.add_argument("--markdown", action="store_true", help="Print full Markdown report instead of terminal summary.")
     rep_p.add_argument("--max-examples", type=int, default=10, help="Max examples when rendering Markdown.")
 
+    # --------------------------------------------------------------- drilldown
+    dd_p = sub.add_parser(
+        "drilldown",
+        help="Summarize an existing replay.json or run PyTorch site-level local vs accumulated replay.",
+    )
+    dd_p.add_argument("--out", required=True, type=Path, help="Output directory (must not exist or be non-empty).")
+    dd_p.add_argument(
+        "--from-replay",
+        type=Path,
+        default=None,
+        help="CPU-only mode: analyze an existing replay.json (e.g. from scripts/replay_local.py).",
+    )
+    dd_p.add_argument("--reference", type=Path, default=None, help="Reference score run directory (with captures/).")
+    dd_p.add_argument("--target-run", type=Path, default=None, help="Target score run directory.")
+    dd_p.add_argument("--kind", choices=["matched", "self_repeat", "calibration"], default="matched")
+    dd_p.add_argument("--model-path", type=Path, default=None, help="Local HF model snapshot directory.")
+    dd_p.add_argument("--sites", type=Path, default=None, help="Model site list YAML (e.g. sites/llama-3.1-8b.yaml).")
+    dd_p.add_argument("--reference-inventory", type=Path, default=None, help="Reference operator inventory YAML.")
+    dd_p.add_argument("--target-inventory", type=Path, default=None, help="Target operator inventory YAML.")
+    dd_p.add_argument(
+        "--prompts-json",
+        type=Path,
+        default=None,
+        help="Optional drilldown_prompts.json exported by `cmb compare` to filter which captured prompts are replayed.",
+    )
+    dd_p.add_argument("--max-prompts", type=int, default=None, help="Optional cap on number of captured prompts to replay.")
+    dd_p.add_argument("--device", default="cuda:0", help="Target torch device (default: cuda:0).")
+    dd_p.add_argument("--cross-generation", action="store_true")
+    dd_p.add_argument("--purpose", default="", help="Calibration purpose (when --kind calibration).")
+    dd_p.add_argument("--checkpoint-verified", action="store_true")
+    dd_p.add_argument("--top-n", type=int, default=15, help="Top individual local-mismatch sites to list (default: 15).")
+
+    # ------------------------------------------------------------- eval-kernel
+    ek_p = sub.add_parser(
+        "eval-kernel",
+        help="Evaluate a drop-in linear_override kernel on Tier 1 (single-operator) and/or Tier 2 (full model).",
+    )
+    ek_p.add_argument("--reference", required=True, type=Path, help="Reference score run directory.")
+    ek_p.add_argument("--model-path", required=True, type=Path, help="Local HF model snapshot directory.")
+    ek_p.add_argument("--sites", required=True, type=Path, help="Model site list YAML.")
+    ek_p.add_argument("--inventory", required=True, type=Path, help="Target operator inventory YAML.")
+    ek_p.add_argument(
+        "--override",
+        required=True,
+        help="Drop-in override spec: '<module>:<callable>[@<selector>]' (e.g. crossmismatchbench.override:fp32_linear@down_proj).",
+    )
+    ek_p.add_argument("--out", required=True, type=Path, help="Output directory (must not exist or be non-empty).")
+    ek_p.add_argument("--tier", choices=["1", "2", "both"], default="1", help="Evaluation tier: 1, 2, or both (default: 1).")
+    ek_p.add_argument("--target-run", type=Path, default=None, help="Optional baseline target score run for stack and Tier-2 delta.")
+    ek_p.add_argument("--reference-inventory", type=Path, default=None, help="Optional reference inventory YAML.")
+    ek_p.add_argument("--baseline-replay", type=Path, default=None, help="Optional existing replay.json for Tier-1 baseline stats.")
+    ek_p.add_argument("--steps", default=None, help="Optional comma-separated step IDs for Tier-1 replay.")
+    ek_p.add_argument("--device", default="cuda:0", help="Target torch device (default: cuda:0).")
+    ek_p.add_argument("--boot", type=int, default=10000, help="Bootstrap resamples for Tier-2 95%% CIs (default: 10000).")
+    ek_p.add_argument("--kind", choices=["matched", "self_repeat", "calibration"], default="matched")
+    ek_p.add_argument("--cross-generation", action="store_true")
+    ek_p.add_argument("--purpose", default="")
+    ek_p.add_argument("--checkpoint-verified", action="store_true")
+
     return parser
 
 
@@ -278,6 +345,56 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_drilldown(args: argparse.Namespace) -> int:
+    summary = run_drilldown(
+        out_dir=args.out,
+        from_replay=args.from_replay,
+        reference_dir=args.reference,
+        target_run_dir=args.target_run,
+        kind=args.kind,
+        model_path=args.model_path,
+        sites_path=args.sites,
+        ref_inventory_path=args.reference_inventory,
+        tgt_inventory_path=args.target_inventory,
+        prompts_json=args.prompts_json,
+        max_prompts=args.max_prompts,
+        device=args.device,
+        cross_generation=args.cross_generation,
+        purpose=args.purpose,
+        checkpoint_verified=args.checkpoint_verified,
+        top_n=args.top_n,
+    )
+    print(render_drilldown_terminal(summary))
+    print(f"Report written to: {args.out / 'drilldown_report.md'}")
+    return 0
+
+
+def _cmd_eval_kernel(args: argparse.Namespace) -> int:
+    steps = tuple(s.strip() for s in args.steps.split(",") if s.strip()) if args.steps else None
+    summary = run_eval_kernel(
+        reference_dir=args.reference,
+        model_path=args.model_path,
+        sites_path=args.sites,
+        inventory_path=args.inventory,
+        override_spec=args.override,
+        out_dir=args.out,
+        tier=args.tier,
+        target_run_dir=args.target_run,
+        ref_inventory_path=args.reference_inventory,
+        device=args.device,
+        steps=steps,
+        boot=args.boot,
+        checkpoint_verified=args.checkpoint_verified,
+        kind=args.kind,
+        cross_generation=args.cross_generation,
+        purpose=args.purpose,
+        baseline_replay=args.baseline_replay,
+    )
+    print(render_eval_kernel_terminal(summary))
+    print(f"Report written to: {args.out / 'eval_kernel_report.md'}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -290,6 +407,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_verify(args)
         if args.command == "report":
             return _cmd_report(args)
+        if args.command == "drilldown":
+            return _cmd_drilldown(args)
+        if args.command == "eval-kernel":
+            return _cmd_eval_kernel(args)
     except (ValueError, FileExistsError, FileNotFoundError, KeyError, RuntimeError) as exc:
         print(f"cmb error: {exc}", file=sys.stderr)
         return 1

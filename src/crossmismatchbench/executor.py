@@ -21,6 +21,9 @@ just a label):
     fp8_linear   "emulated" | "native": every Linear except lm_head becomes an FP8
                  W8A8 linear (fp8.py, ADR 0009), quantized from the loaded weights;
                  needs setting format=fp8_w8a8; not supported for MoE models yet
+    linear_override  "<module_path>:<attr_name>[@<selector>]": replaces selected nn.Linear
+                     modules with OverrideLinear (override.py, ADR 0005), routing forward
+                     through a drop-in kernel callable on both tier 1 and tier 2
     fault        tooling checks only: "ulp_away@<parameter name>" moves every bf16 element of
                  that parameter one ULP away from zero, so a drill-down can be checked against
                  a fault at a known step. Recorded like any component, so replay rebuilds it;
@@ -170,6 +173,10 @@ def realize_components(model: torch.nn.Module, components: Sequence["Component"]
                 raise ValueError("FP8 for MoE models is not implemented: router and expert weights are not "
                                  "nn.Linear, so swapping only the attention projections would mislabel the run")
             swap_linears(model, c.name)
+        elif c.role == "linear_override":
+            from .override import apply_linear_override
+
+            apply_linear_override(model, c.name)
         elif c.role == "fault":
             apply_fault(model, c.name)
         else:

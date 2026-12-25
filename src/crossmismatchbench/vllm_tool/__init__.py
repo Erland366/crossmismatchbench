@@ -60,4 +60,8 @@ def __getattr__(name: str) -> Any:
         from .report import render_markdown
 
         return render_markdown
+    if name in ("run_drilldown", "run_eval_kernel", "summarize_replay"):
+        from . import drilldown_bridge
+
+        return getattr(drilldown_bridge, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

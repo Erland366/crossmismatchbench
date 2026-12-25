@@ -11,7 +11,7 @@ GPU is a `Protocol` with no implementation yet.
 | Decompose: site list | `sites.py`, `sites/<model>.yaml` | `SiteList`, `Step`, `OperatorKind`, `load_site_list` |
 | Decompose: inventory | `inventory.py`, `inventories/<model>/<impl>-<device>.yaml` | `OperatorInventory`, `InventoryEntry`, `compared_sites`, `CheckReport`, `InventoryChecker` |
 | Implementation adapter | `adapter.py` | `ImplementationAdapter` protocol, `check_value_preserving` |
-| Tier 1 operator harness (ADR 0005) | `tier1.py` | `Tier1Harness`: recorded inputs into single operators on the device, without running the model; same replay rules as tier 2 |
+| Tier 1 operator harness (ADR 0005) | `tier1.py`, `override.py` | `Tier1Harness`: recorded inputs into single operators on the device, without running the model; `OverrideLinear` / `apply_linear_override` / `adapt_2d_matmul` drop-in kernel plug-in shared by Tier 1 and Tier 2 |
 | HF implementation | `hf.py` | scope tracking, `trace_aten`, `HFInventoryChecker`, `capture_steps` |
 | L0 probe | `probe.py`, `probes/legacy_mma.py`, `probes/triton_dot.py` | `L0Features`, `L0Case`, `L0Probe` protocol; `LegacyMMAProbe` wraps the earlier inline-assembly MMA/MFMA kernels |
 | Stacks | `stack.py` | `Component`, `Stack`, `MatchedPair` (validates ADR 0006/0007/0009), `CalibrationPair` |
@@ -53,11 +53,12 @@ checks.
 
 | Module | Role |
 |---|---|
-| `cli.py` | Subcommand entry point: `record`, `compare`, and `verify` |
+| `cli.py` | Subcommand entry point: `record`, `compare`, `verify`, `report`, `drilldown`, and `eval-kernel` |
 | `vllm_tool/schema.py` | Bundle schema, task specs (`name:path:max_new_tokens[:grader]`), artifact I/O, and SHA-256 verification (CPU-only; no `torch` or `vllm` imports) |
 | `vllm_tool/runner.py` | Offline deterministic `vllm.LLM` execution with explicit `--attention` backend and `--batching` (`serial` or `batch`) in `generate`, `score`, or `both` mode, recording tokens, top-K log-probabilities, and native full-vocabulary logits (`probe_logits.safetensors`, `--logit-prompts all` by default, captured via the in-process V1 `GPUModelRunner` with zero perturbation); `--from-reference` replays exact reference token IDs, score continuations, logit prompt set, settings, and attention backend (unless overridden) |
 | `vllm_tool/compare.py` | CPU-only comparison of two bundles across all five ICLR paper metric families (bitwise equality, raw-logit/prob MSE & forward KL with 95% paired bootstrap CIs, top-K consistency, fixed-input & rollout token agreement, and task accuracy / flips) plus top-K log-prob & fragility diagnostics; writes `comparison.json`, `summary.json`, and `drilldown_prompts.json` |
 | `vllm_tool/report.py` | Renders the developer migration report (`report.md`) with a paper-style five-family summary table, 95% CIs, stack diff, changed/flipped prompt snippets, and PyTorch drill-down handoff |
+| `vllm_tool/drilldown_bridge.py` | One-command `cmb drilldown` (analyzes `replay.json` or runs filtered PyTorch site replay and ranks offending site types) and `cmb eval-kernel` (Tier-1 single-operator + Tier-2 full-model evaluation of any `linear_override` kernel) |
 
 Typical workflow:
 

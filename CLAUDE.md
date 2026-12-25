@@ -9,7 +9,7 @@ Next project after the ICLR 2027 submission "Same Model, Different Numbers" (Fua
 | `docs/proposal/main.tex` | The proposal, written as a story (current version, mirrors the Overleaf project) |
 | `docs/proposal/proposal_detailed.tex` | Earlier, more detailed version with formulas, experiment table E1-E7 and controls |
 | `docs/ARCHITECTURE.md`, `src/crossmismatchbench/` | Code template: pipeline interfaces and the rules they enforce |
-| `src/crossmismatchbench/cli.py`, `src/crossmismatchbench/vllm_tool/` | `cmb` CLI front end for offline deterministic vLLM migration checks (`record`, `compare`, `verify`), developer report, and PyTorch drill-down prompt export |
+| `src/crossmismatchbench/cli.py`, `src/crossmismatchbench/vllm_tool/`, `override.py` | `cmb` CLI front end (`record`, `compare`, `verify`, `report`, `drilldown`, `eval-kernel`), five-family ICLR scoring with native vLLM logit capture, one-command PyTorch replay drill-down, and drop-in Tier-1/Tier-2 `linear_override` kernel plug-in |
 | `docs/S1_CONTRACT_V0.md` | S1 review packet: the five contract items, what sign-off freezes, points P1-P7 to agree |
 | `docs/TENSTORRENT_GUIDE.md` | How the Tenstorrent backend plugs into the contract (for Ryaas: R2, R2b, R2c, R3) |
 | `docs/pilots/` | Experiment notes, one per E item (E5 approved 2026-10-11); template in `docs/pilots/README.md` |
