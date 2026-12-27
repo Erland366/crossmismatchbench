@@ -93,3 +93,37 @@ chooses the attention backend: by default the MI210 uses `ROCM_ATTN` and an A100
 The prepared A100 job (`scripts/e15/a100.sbatch`, never run) sets `TRITON_ATTN`, which both have; the MI210 runs would
 then be repeated with it. The job uses vLLM's CUDA wheel for `aaddc9c8`, where AMD's branch left main, because no CUDA
 wheel exists for the image's own commit `83986846`; torch (AMD fork) and Triton (3.4 against 3.5) still differ.
+
+## Results (2026-12-27): Phase 1 Clean A100↔MI210 (`TRITON_ATTN`) & Phase 2 Diagnostic Flag Attribution
+
+Approved by Erland (2026-12-27). Standing rule (`global #8`): out-of-the-box A100 defaults (`bf16_reduced_precision_reduction=True`, `fp16_reduced_precision_reduction=True`, `tf32_matmul=False`) remain the **sole clean deployment reference**; the `allow_bf16_reduced_precision_reduction=False` runs are diagnostic attribution controls only (never a mitigation).
+
+- **Phase 1 clean A100 baseline:** CIAI job `532907` (`gpu-02`, `runs/e15/a100-triton-clean`, commit `88841ba`, `SHA256SUMS OK`, vLLM `0.11.2.dev569+gaaddc9c82`, `torch 2.9.0+cu128`, `TRITON_ATTN`, native BF16 full logits on all 64 prompts = 32 MMLU + 32 GSM8K, 5,330 scored positions / 683,604,480 logits).
+- **Phase 1 MI210 replay:** `amd_gpu` (`auh7-1b-gpu-278`, dedicated `gpu-pool` runner `xmb_e15` on idle `HIP 5`/`card7`, stopped after completion; `runs/e15/mi210-triton-from-a100-clean`, vLLM `0.11.2.dev673+g839868462`, `TRITON_ATTN`, `VLLM_ROCM_USE_AITER=0`).
+- **Phase 2 diagnostic A100 controls (`allow_bf16_reduced_precision_reduction=False`):**
+  - Part A (PyTorch `E5`, `torch 2.7.1+cu128`, CIAI job `532911`, `gpu-02`, `runs/e5/a100-diag-bf16-rpr-false`): **100.00% bit-identical** to out-of-the-box A100 default across all `1,808` captured sites and `695,660,544` logits (`MSE = 0`, `KL = 0`, `Top-1 = 100.00%`).
+  - Part B (vLLM `E15`, `torch 2.9.0+cu128`, CIAI job `532932`, `gpu-51`, `runs/e15/a100-triton-diag-bf16-rpr-false`): `serial-1` and `batch-1` replayed from `runs/e15/a100-triton-clean`.
+
+### Five-Family Comparison Table (vLLM `TRITON_ATTN`, 64 Prompts / 5,330 Scored Positions / 683.6M Logits)
+
+| Comparison | Role / Kind | Bit-eq (%) | Logit MSE [95% CI] | Forward KL (1e-3) [95% CI] | Top-1 (%) | Ord-5 / Set-5 | Ref-Seq (%) | Rollout (%) | Task Acc (Flips) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A100 `serial` 1 vs 2 | noise floor | 100.00% | `0` `[0, 0]` | `0` `[0, 0]` | 100.00% | 100% / 100% | 100.00% | 100.00% (64/64) | 70.31% → 70.31% (0) |
+| A100 `batch` 1 vs 2 | noise floor | 100.00% | `0` `[0, 0]` | `0` `[0, 0]` | 100.00% | 100% / 100% | 100.00% | 100.00% (64/64) | 71.88% → 71.88% (0) |
+| MI210 `serial` 1 vs 2 | noise floor | 100.00% | `0` `[0, 0]` | `0` `[0, 0]` | 100.00% | 100% / 100% | 100.00% | 100.00% (64/64) | 70.31% → 70.31% (0) |
+| MI210 `batch` 1 vs 2 | noise floor | 100.00% | `0` `[0, 0]` | `0` `[0, 0]` | 100.00% | 100% / 100% | 100.00% | 100.00% (64/64) | 70.31% → 70.31% (0) |
+| A100 `serial-1` vs `batch-1` | same-GPU batching | 9.90% | `0.001684` | `0.3743` | 99.51% | — | — | 67.19% (43/64) | 70.31% → 71.88% (1: 0L/1G) |
+| MI210 `serial-1` vs `batch-1` | same-GPU batching | 10.59% | `0.001463` `[0.001418, 0.001514]` | `0.3356` `[0.3015, 0.3702]` | 99.49% | 86.89% / 94.77% | 73.44% | 73.44% (47/64) | 70.31% → 70.31% (2: 1L/1G) |
+| **A100-default vs MI210 (`serial-1`)** | **deployment ref** | **9.85%** | **`0.001846`** `[0.001634, 0.002200]` | **`0.3672`** `[0.3111, 0.4307]` | **99.49%** | **86.14% / 94.26%** | **73.44%** | **75.00% (48/64)** | **70.31% → 70.31% (2: 1L/1G)** |
+| **A100-default vs MI210 (`batch-1`)** | **deployment ref** | **10.45%** | **`0.001619`** `[0.001439, 0.001924]` | **`0.3398`** `[0.2961, 0.3840]` | **99.46%** | **87.47% / 94.56%** | **71.88%** | **78.12% (50/64)** | **71.88% → 70.31% (1: 1L/0G)** |
+| A100-default vs A100-flag-off (`serial-1`) | diagnostic calibration | 10.18% | `0.001664` `[0.001603, 0.001719]` | `0.3537` `[0.3085, 0.4022]` | 99.57% | 85.93% / 94.45% | 78.12% | 73.44% (47/64) | 70.31% → 67.19% (2: 2L/0G) |
+| A100-flag-off vs MI210 (`serial-1`) | diagnostic cross-vendor | 10.39% | `0.001636` `[0.001453, 0.001949]` | `0.3397` `[0.2905, 0.3930]` | 99.47% | 86.77% / 94.84% | 76.56% | 65.62% (42/64) | 67.19% → 70.31% (2: 0L/2G) |
+| A100-default vs A100-flag-off (`batch-1`) | diagnostic calibration | 100.00% | `0` `[0, 0]` | `0` `[0, 0]` | 100.00% | 100% / 100% | 100.00% | 75.00% (48/64) | 71.88% → 70.31% (1: 1L/0G) |
+| A100-flag-off vs MI210 (`batch-1`) | diagnostic cross-vendor | 10.45% | `0.001619` `[0.001439, 0.001924]` | `0.3398` `[0.2961, 0.3840]` | 99.46% | 87.47% / 94.56% | 71.88% | 78.12% (50/64) | 70.31% → 70.31% (0) |
+
+**Key findings:**
+1. **Clean vLLM serving baseline (`TRITON_ATTN`):** Both vendors have a zero self-repeat floor (100.00% bit-equal across 683.6M logits). Cross-vendor A100-to-MI210 mismatch (`MSE 0.00162–0.00185`, `KL 0.340–0.367e-3`, `75–78%` rollout match, `1–2` task flips, `-1.56 to 0.00 pp` net accuracy) is right in line with same-GPU batching (`serial` vs. `batch` on either GPU alone: `MSE 0.00146–0.00168`, `KL 0.336–0.374e-3`, `67–73%` rollout match, `1–2` flips).
+2. **Exact diagnostic attribution of `allow_bf16_reduced_precision_reduction=False`:**
+   - **PyTorch `E5` (`torch 2.7.1+cu128`):** Zero effect (`100.00%` bit-identical across all `1,808` sites and `695.7M` logits).
+   - **vLLM `E15` (`torch 2.9.0+cu128`):** Strongly shape-dependent (`M`-dependent). In `batch-1` score mode (large batched prefill `M`), the flag has **0.00% effect** (`100.00%` bit-equal, `MSE = 0`), while small-`M` decode still shifts `16/32` GSM8K rollouts (`1` lost flip). In `serial-1` (small single-prompt `M`), turning off the flag removes only the `~11.4%` MSE / `~7.5%` KL excess above the batched cross-vendor floor (`0.001846 → 0.001636` MSE, `0.3672 → 0.3397e-3` KL, collapsing right onto `batch-1`'s `0.001619` / `0.3398e-3`!).
+   - **Takeaway:** Approximately **89% of vLLM cross-vendor logit MSE** (`~92%` of Forward KL) in `serial-1`, **100% of `batch-1` score mismatch**, and **100% of PyTorch `2.7.1` `E5` mismatch** remain untouched when `allow_bf16_reduced_precision_reduction=False`, reinforcing our standing rule to keep out-of-the-box A100 as the deployment reference and focus mitigations on AMD.
