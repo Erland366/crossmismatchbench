@@ -51,6 +51,8 @@ STACK_DIFF_FIELDS: tuple[str, ...] = (
     "enable_prefix_caching",
     "max_model_len",
     "seed",
+    "bf16_reduced_precision_reduction",
+    "fp16_reduced_precision_reduction",
     "vllm_env",
 )
 
@@ -201,6 +203,11 @@ def _extract_stack_field(rec: Mapping[str, Any], field: str) -> str:
     ):
         val = settings.get(field)
         return "" if val is None else str(val)
+    if field in ("bf16_reduced_precision_reduction", "fp16_reduced_precision_reduction"):
+        val = settings.get(field)
+        if val is not None:
+            return str(val)
+        return _clean_env_val(env.get(field))
     if field == "vllm_env":
         return _format_vllm_env(env.get("vllm_env") or env.get("vllm_env_json"))
     return ""
@@ -399,6 +406,18 @@ def classify_pair(
         for comp in tgt_stack.get("components", ()):
             if comp.get("approximate") and comp.get("role") != "attention" and comp.get("note"):
                 labels.append(f"approximate counterpart {comp['role']}: {comp['note']}")
+
+    for side_name, rec in (("reference", ref_rec), ("target", tgt_rec)):
+        rec_env = rec.get("environment") or {}
+        for key, flag in (
+            ("diagnostic_bf16_reduced_precision_reduction_override", "allow_bf16_reduced_precision_reduction"),
+            ("diagnostic_fp16_reduced_precision_reduction_override", "allow_fp16_reduced_precision_reduction"),
+        ):
+            val = rec_env.get(key)
+            if val not in (None, ""):
+                labels.append(
+                    f"diagnostic override on {side_name}: {flag}={val} (not a deployment default)"
+                )
 
     return {
         "kind": resolved_kind,

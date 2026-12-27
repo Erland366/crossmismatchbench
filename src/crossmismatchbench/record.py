@@ -160,4 +160,15 @@ def validate_pair(reference: Mapping[str, Any], target: Mapping[str, Any], kind:
         raise ValueError(f"unknown comparison kind {kind!r}")
     if reference["model"] != target["model"] or reference["workload"] != target["workload"]:
         raise ValueError("reference and target ran different models or workloads")
+    for side_name, rec in (("reference", reference), ("target", target)):
+        env = rec.get("environment") or {}
+        for key, flag in (
+            ("diagnostic_bf16_reduced_precision_reduction_override", "allow_bf16_reduced_precision_reduction"),
+            ("diagnostic_fp16_reduced_precision_reduction_override", "allow_fp16_reduced_precision_reduction"),
+        ):
+            val = env.get(key)
+            if val not in (None, ""):
+                labels.append(
+                    f"diagnostic override on {side_name}: {flag}={val} (not a deployment default)"
+                )
     return labels

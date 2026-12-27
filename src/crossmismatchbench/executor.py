@@ -85,6 +85,21 @@ def safe_key(prompt_id: str) -> str:
     return prompt_id.replace("/", "__")
 
 
+def apply_reduced_precision_reduction_flags(
+    bf16: bool | None = None,
+    fp16: bool | None = None,
+) -> None:
+    """Apply optional diagnostic reduced-precision reduction overrides to PyTorch.
+
+    When an argument is `None` (the default), the corresponding PyTorch matmul
+    flag is left strictly untouched at its out-of-the-box runtime value.
+    """
+    if bf16 is not None:
+        torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = bool(bf16)
+    if fp16 is not None:
+        torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = bool(fp16)
+
+
 def environment() -> dict[str, str]:
     """Captured, never typed by hand (RunRecord.environment)."""
     env = {
@@ -94,6 +109,12 @@ def environment() -> dict[str, str]:
         "python": platform.python_version(),
         "hostname": platform.node(),
         "tf32_matmul": str(torch.backends.cuda.matmul.allow_tf32),
+        "bf16_reduced_precision_reduction": str(
+            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+        ),
+        "fp16_reduced_precision_reduction": str(
+            torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+        ),
         "deterministic_algorithms": str(torch.are_deterministic_algorithms_enabled()),
     }
     try:

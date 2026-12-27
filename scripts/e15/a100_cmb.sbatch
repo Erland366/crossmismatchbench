@@ -1,13 +1,15 @@
 #!/bin/bash
 #SBATCH -J e15-a100-cmb
+#SBATCH -A cscc-users
 #SBATCH -p cscc-gpu-p
 #SBATCH --qos=cscc-gpu-qos
 #SBATCH --gres=gpu:1
 #SBATCH -c 8
 #SBATCH --mem=96G
 #SBATCH -t 02:00:00
-#SBATCH --exclude=gpu-54,gpu-49
-#SBATCH -o /nfs-stor/qirong.ho/erland/crossmismatchbench/runs/e15/a100-triton/logs/%x-%j.out
+#SBATCH --open-mode=append
+#SBATCH --exclude=gpu-03,gpu-04,gpu-08,gpu-49,gpu-52,gpu-54
+#SBATCH -o /nfs-stor/qirong.ho/erland/crossmismatchbench/runs/e15/a100-triton-clean/logs/%x-%j.out
 # E15, A100 side via `cmb` (scripts/e15/a100_version.sh) on one CIAI A100 (docs/pilots/E15-vllm-mi210.md).
 # Records four runs with explicit TRITON_ATTN: serial twice, batch twice, each in its own process, into
 # runs/e15/a100-triton/<batching>-<1|2>, verifies each bundle, and runs self-repeat & batching comparisons.
@@ -37,7 +39,7 @@ LOGIT_PROMPTS="${E15_LOGIT_PROMPTS:-all}"
 # ever evicted and computed again, so 40 GB against 64 GB of memory does not change the batches.
 KV_NEEDED=24000
 WS=/nfs-stor/qirong.ho/erland/crossmismatchbench
-OUT=$WS/runs/e15/a100-triton
+OUT="${E15_OUT:-$WS/runs/e15/a100-triton-clean}"
 MODEL_ID=unsloth/Llama-3.1-8B-Instruct
 MODEL_REV=4699cc75b550f9c6f3173fb80f4703b62d946aa5
 
@@ -47,10 +49,11 @@ source scripts/e15/a100_version.sh
 VENV=$WS/$E15_VENV
 [ -x "$VENV/bin/python" ] || fail "no environment at $VENV, run scripts/e15/setup_a100.sh"
 : "${CUDA_VISIBLE_DEVICES:?E15_FAIL: Slurm did not set CUDA_VISIBLE_DEVICES}"   # kept as Slurm set it
-mkdir -p "$OUT"
-for f in serial-1 serial-2 batch-1 batch-2 compare stack.json SHA256SUMS; do
-  [ ! -e "$OUT/$f" ] || fail "$OUT/$f exists; nothing is overwritten"
-done
+mkdir -p "$OUT" "$OUT/logs"
+if [ -f "$OUT/SHA256SUMS" ]; then
+  echo "E15_A100_CMB_ALREADY_DONE ($OUT/SHA256SUMS exists)"
+  exit 0
+fi
 
 # Only the model cache path comes from the paper's settings; its Python, its paths and the login shell's are left out.
 HF_HOME=$(set +eu; source /nfs-stor/qirong.ho/erland/deadline_runs/env.sh > /dev/null; printf %s "$HF_HOME")
@@ -63,9 +66,15 @@ export HF_HOME HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false VLLM_NO_USAGE_STATS
 export PATH=$VENV/bin:$PATH TRITON_CACHE_DIR=$CACHE/triton VLLM_CACHE_ROOT=$CACHE/vllm
 export VLLM_ATTENTION_BACKEND=$ATTN E15_ATTENTION=$ATTN
 export VLLM_ENABLE_V1_MULTIPROCESSING=0
-[ -f runs/e15/a100_cmb_git.txt ] || fail "missing runs/e15/a100_cmb_git.txt (see step 1 in header)"
-CMB_GIT_COMMIT=$(head -n 1 runs/e15/a100_cmb_git.txt)
-CMB_GIT_DIRTY=$([ "$(wc -l < runs/e15/a100_cmb_git.txt)" -gt 1 ] && echo true || echo false)
+if [ -f runs/e15/a100_cmb_git.txt ]; then
+  CMB_GIT_COMMIT=$(head -n 1 runs/e15/a100_cmb_git.txt)
+  CMB_GIT_DIRTY=$([ "$(wc -l < runs/e15/a100_cmb_git.txt)" -gt 1 ] && echo true || echo false)
+elif git rev-parse HEAD >/dev/null 2>&1; then
+  CMB_GIT_COMMIT=$(git rev-parse HEAD)
+  CMB_GIT_DIRTY=$([ -n "$(git status --porcelain)" ] && echo true || echo false)
+else
+  fail "missing runs/e15/a100_cmb_git.txt and not a git checkout"
+fi
 export CMB_GIT_COMMIT CMB_GIT_DIRTY
 
 echo "== checks"
@@ -83,6 +92,13 @@ cp "$VENV/frozen.txt" "$VENV/wheel.sha256" "$OUT/"
 for n in 1 2; do
   for b in serial batch; do
     echo "== $b-$n"
+    if [ -f "$OUT/$b-$n/SHA256SUMS" ] && PYTHONPATH="$WS/src" python -m crossmismatchbench.cli verify "$OUT/$b-$n" >/dev/null 2>&1; then
+      echo "skip completed $b-$n (verified)"
+      continue
+    fi
+    if [ -e "$OUT/$b-$n" ]; then
+      mv "$OUT/$b-$n" "$OUT/preempted-$b-$n-${SLURM_JOB_ID:-requeue}-$(date +%s)"
+    fi
     EXTRA_ARGS=()
     if [ "$b" = "batch" ]; then
       # Score batch runs on serial-1's continuations so serial-1 vs batch-1 compares score logprobs on identical tokens.
@@ -119,13 +135,20 @@ echo "== repeats, then batching alone"
 for pair in "serial-1 serial-2" "batch-1 batch-2" "serial-1 batch-1"; do
   set -- $pair
   echo "-- compare $1 vs $2"
-  PYTHONPATH="$WS/src" python -m crossmismatchbench.cli compare \
-    "$OUT/$1" "$OUT/$2" \
-    --out "$OUT/compare/$1-vs-$2" \
-    || fail "compare $1 vs $2"
+  if [ -f "$OUT/compare/$1-vs-$2/summary.json" ]; then
+    echo "skip completed compare $1-vs-$2"
+  else
+    if [ -e "$OUT/compare/$1-vs-$2" ]; then
+      mv "$OUT/compare/$1-vs-$2" "$OUT/compare/preempted-$1-vs-$2-${SLURM_JOB_ID:-requeue}-$(date +%s)"
+    fi
+    PYTHONPATH="$WS/src" python -m crossmismatchbench.cli compare \
+      "$OUT/$1" "$OUT/$2" \
+      --out "$OUT/compare/$1-vs-$2" \
+      || fail "compare $1 vs $2"
+  fi
   cat "$OUT/compare/$1-vs-$2/report.md"
 done
 
-(cd "$OUT" && find . -type f ! -name SHA256SUMS ! -path './logs/*' -print0 | xargs -0 sha256sum > SHA256SUMS)
+(cd "$OUT" && find . -type f ! -name SHA256SUMS ! -path './logs/*' ! -path './preempted-*' -print0 | xargs -0 sha256sum > SHA256SUMS)
 du -sh "$OUT"
 echo E15_A100_CMB_DONE

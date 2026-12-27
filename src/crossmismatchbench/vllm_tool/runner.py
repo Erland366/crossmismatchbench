@@ -111,6 +111,8 @@ class VLLMConfig:
     workload_name: str | None = None
     check_kv_headroom: bool = True
     verify_reference: bool = True
+    bf16_reduced_precision_reduction: bool | None = None
+    fp16_reduced_precision_reduction: bool | None = None
     explicit_fields: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
@@ -466,6 +468,15 @@ class LiveVLLMBackend:
         import transformers
         import vllm
         from vllm import LLM, SamplingParams
+
+        if config.bf16_reduced_precision_reduction is not None:
+            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = bool(
+                config.bf16_reduced_precision_reduction
+            )
+        if config.fp16_reduced_precision_reduction is not None:
+            torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = bool(
+                config.fp16_reduced_precision_reduction
+            )
 
         self._torch = torch
         self._transformers = transformers
@@ -925,6 +936,13 @@ class LiveVLLMBackend:
                 str(self.kv_cache_tokens) if self.kv_cache_tokens is not None else "unknown"
             ),
             "vllm_env_json": json.dumps(vllm_env, sort_keys=True),
+            "tf32_matmul": str(torch.backends.cuda.matmul.allow_tf32),
+            "bf16_reduced_precision_reduction": str(
+                torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+            ),
+            "fp16_reduced_precision_reduction": str(
+                torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction
+            ),
             "git_commit": git_commit,
             "git_dirty": git_dirty,
         }
@@ -1800,6 +1818,14 @@ def record_vllm(
         "temperature": str(float(resolved.temperature)),
         "mode": str(resolved.mode),
     }
+    if resolved.bf16_reduced_precision_reduction is not None:
+        stack_settings["bf16_reduced_precision_reduction"] = (
+            "true" if resolved.bf16_reduced_precision_reduction else "false"
+        )
+    if resolved.fp16_reduced_precision_reduction is not None:
+        stack_settings["fp16_reduced_precision_reduction"] = (
+            "true" if resolved.fp16_reduced_precision_reduction else "false"
+        )
 
     stack = Stack(
         vendor=vendor,
@@ -1821,6 +1847,14 @@ def record_vllm(
     env["reference_run_id"] = (
         str(ref_bundle["record"]["run_id"]) if ref_bundle is not None else ""
     )
+    if resolved.bf16_reduced_precision_reduction is not None:
+        env["diagnostic_bf16_reduced_precision_reduction_override"] = (
+            "true" if resolved.bf16_reduced_precision_reduction else "false"
+        )
+    if resolved.fp16_reduced_precision_reduction is not None:
+        env["diagnostic_fp16_reduced_precision_reduction_override"] = (
+            "true" if resolved.fp16_reduced_precision_reduction else "false"
+        )
     if gen_s is not None:
         env["generate_s"] = f"{gen_s:.3f}"
     if score_s is not None:

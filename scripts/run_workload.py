@@ -29,7 +29,13 @@ from pathlib import Path
 
 import torch
 
-from crossmismatchbench.executor import HFExecutor, PromptInput, environment, load_model
+from crossmismatchbench.executor import (
+    HFExecutor,
+    PromptInput,
+    apply_reduced_precision_reduction_flags,
+    environment,
+    load_model,
+)
 from crossmismatchbench.inventory import load_inventory
 from crossmismatchbench.levels import Track, Vendor
 from crossmismatchbench.model import ModelSpec
@@ -96,7 +102,33 @@ def main() -> int:
     ap.add_argument("--sites", type=Path)
     ap.add_argument("--inventory", type=Path)
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument(
+        "--bf16-reduced-precision-reduction",
+        choices=["default", "true", "false"],
+        default="default",
+        help="Diagnostic-only override for torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction "
+        "(default: untouched out-of-the-box behavior).",
+    )
+    ap.add_argument(
+        "--fp16-reduced-precision-reduction",
+        choices=["default", "true", "false"],
+        default="default",
+        help="Diagnostic-only override for torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction "
+        "(default: untouched out-of-the-box behavior).",
+    )
     args = ap.parse_args()
+
+    bf16_rpr = (
+        None
+        if args.bf16_reduced_precision_reduction == "default"
+        else args.bf16_reduced_precision_reduction == "true"
+    )
+    fp16_rpr = (
+        None
+        if args.fp16_reduced_precision_reduction == "default"
+        else args.fp16_reduced_precision_reduction == "true"
+    )
+    apply_reduced_precision_reduction_flags(bf16=bf16_rpr, fp16=fp16_rpr)
 
     settings = dict(s.split("=", 1) for s in args.setting)
     stack = Stack(Vendor(args.vendor), args.device_name, args.generation,
@@ -138,6 +170,10 @@ def main() -> int:
     outputs = HFExecutor(model, settings, inventory, stack.components).run(workload, prompts, capture, args.run_dir)
     env = environment()
     env["blas_backend"] = str(torch.backends.cuda.preferred_blas_library())
+    if bf16_rpr is not None:
+        env["diagnostic_bf16_reduced_precision_reduction_override"] = "true" if bf16_rpr else "false"
+    if fp16_rpr is not None:
+        env["diagnostic_fp16_reduced_precision_reduction_override"] = "true" if fp16_rpr else "false"
     env.update({"prompts_sha256": prompt_hash, "prompts_file": str(args.prompts), "finished_at": datetime.now(timezone.utc).isoformat(),
                 "sites": str(args.sites or ""), "inventory": str(args.inventory or ""),
                 "continuations_from": str(args.continuations_from or "")})

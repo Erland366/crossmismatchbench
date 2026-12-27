@@ -139,6 +139,20 @@ def _build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Verify SHA256SUMS on --from-reference / --continuations-from (default: enabled).",
     )
+    rec.add_argument(
+        "--bf16-reduced-precision-reduction",
+        choices=["default", "true", "false"],
+        default="default",
+        help="Diagnostic-only override for torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction "
+        "(default: untouched out-of-the-box behavior).",
+    )
+    rec.add_argument(
+        "--fp16-reduced-precision-reduction",
+        choices=["default", "true", "false"],
+        default="default",
+        help="Diagnostic-only override for torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction "
+        "(default: untouched out-of-the-box behavior).",
+    )
 
     # ----------------------------------------------------------------- compare
     cmp_p = sub.add_parser(
@@ -263,6 +277,17 @@ def _cmd_record(args: argparse.Namespace) -> int:
     else:
         logit_prompts_val = None
 
+    bf16_rpr = (
+        None
+        if args.bf16_reduced_precision_reduction == "default"
+        else args.bf16_reduced_precision_reduction == "true"
+    )
+    fp16_rpr = (
+        None
+        if args.fp16_reduced_precision_reduction == "default"
+        else args.fp16_reduced_precision_reduction == "true"
+    )
+
     config = VLLMConfig(
         model_path=args.model,
         out_dir=args.out,
@@ -280,6 +305,8 @@ def _cmd_record(args: argparse.Namespace) -> int:
         workload_name=args.workload_name,
         check_kv_headroom=args.check_kv_headroom,
         verify_reference=args.verify_reference,
+        bf16_reduced_precision_reduction=bf16_rpr,
+        fp16_reduced_precision_reduction=fp16_rpr,
         explicit_fields=frozenset(explicit),
         **resolved_kwargs,  # type: ignore[arg-type]
     )
