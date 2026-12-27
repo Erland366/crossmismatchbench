@@ -28,8 +28,8 @@ set -euo pipefail
 WS=/nfs-stor/qirong.ho/erland/crossmismatchbench
 E5_REF_ROOT=$WS/runs/e5/a100
 E5_OUT=$WS/runs/e5/a100-diag-bf16-rpr-false
-VLLM_REF_ROOT="${E15_REF_ROOT:-$WS/runs/e15/a100-triton-clean}"
-VLLM_OUT="${E15_DIAG_OUT:-$WS/runs/e15/a100-triton-diag-bf16-rpr-false}"
+E15_REF_DIR="${E15_REF_ROOT:-$WS/runs/e15/a100-triton-clean}"
+E15_OUT_DIR="${E15_DIAG_OUT:-$WS/runs/e15/a100-triton-diag-bf16-rpr-false}"
 ATTN=TRITON_ATTN
 KV_NEEDED=24000
 MODEL_REV=4699cc75b550f9c6f3173fb80f4703b62d946aa5
@@ -37,7 +37,7 @@ MODEL_REV=4699cc75b550f9c6f3173fb80f4703b62d946aa5
 fail() { echo "E15_PHASE2_FAIL: $*"; exit 1; }
 cd "$WS"
 : "${CUDA_VISIBLE_DEVICES:?E15_PHASE2_FAIL: Slurm did not set CUDA_VISIBLE_DEVICES}"
-mkdir -p "$E5_OUT" "$VLLM_OUT/logs" "$VLLM_OUT/compare"
+mkdir -p "$E5_OUT" "$E15_OUT_DIR/logs" "$E15_OUT_DIR/compare"
 
 echo "== host and GPU"
 hostname; nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
@@ -119,13 +119,13 @@ fi
 # Part B: vLLM E15 diagnostic (allow_bf16_reduced_precision_reduction=False)
 # -----------------------------------------------------------------------------
 echo "== Part B: vLLM E15 serial-1 and batch-1 diagnostic (bf16_reduced_precision_reduction=false)"
-if [ ! -f "$VLLM_OUT/SHA256SUMS" ]; then
+if [ ! -f "$E15_OUT_DIR/SHA256SUMS" ]; then
   (
     set -euo pipefail
     source scripts/e15/a100_version.sh
     VENV=$WS/$E15_VENV
     [ -x "$VENV/bin/python" ] || fail "no environment at $VENV, run scripts/e15/setup_a100.sh"
-    [ -f "$VLLM_REF_ROOT/SHA256SUMS" ] || fail "Phase 1 reference not complete at $VLLM_REF_ROOT"
+    [ -f "$E15_REF_DIR/SHA256SUMS" ] || fail "Phase 1 reference not complete at $E15_REF_DIR"
 
     HF_HOME=$(set +eu; source /nfs-stor/qirong.ho/erland/deadline_runs/env.sh > /dev/null; printf %s "$HF_HOME")
     [ -n "$HF_HOME" ] || fail "env.sh did not set HF_HOME"
@@ -155,50 +155,50 @@ if [ ! -f "$VLLM_OUT/SHA256SUMS" ]; then
 
     for name in serial-1 batch-1; do
       echo "-- vLLM diagnostic $name"
-      if [ -f "$VLLM_OUT/$name/SHA256SUMS" ] && PYTHONPATH="$WS/src" python -m crossmismatchbench.cli verify "$VLLM_OUT/$name" >/dev/null 2>&1; then
+      if [ -f "$E15_OUT_DIR/$name/SHA256SUMS" ] && PYTHONPATH="$WS/src" python -m crossmismatchbench.cli verify "$E15_OUT_DIR/$name" >/dev/null 2>&1; then
         echo "skip completed vLLM diagnostic $name (verified)"
         continue
       fi
-      if [ -e "$VLLM_OUT/$name" ]; then
-        mv "$VLLM_OUT/$name" "$VLLM_OUT/preempted-$name-${SLURM_JOB_ID:-requeue}-$(date +%s)"
+      if [ -e "$E15_OUT_DIR/$name" ]; then
+        mv "$E15_OUT_DIR/$name" "$E15_OUT_DIR/preempted-$name-${SLURM_JOB_ID:-requeue}-$(date +%s)"
       fi
       PYTHONPATH="$WS/src" python -m crossmismatchbench.cli record \
-        --from-reference "$VLLM_REF_ROOT/$name" \
+        --from-reference "$E15_REF_DIR/$name" \
         --model "$MODEL" \
         --attention "$ATTN" \
         --bf16-reduced-precision-reduction false \
-        --out "$VLLM_OUT/$name" \
-        > "$VLLM_OUT/$name.log" 2>&1 \
-        || fail "vLLM diagnostic $name failed, see $VLLM_OUT/$name.log"
-      grep -q '"bf16_reduced_precision_reduction": "False"' "$VLLM_OUT/$name/record.json" \
+        --out "$E15_OUT_DIR/$name" \
+        > "$E15_OUT_DIR/$name.log" 2>&1 \
+        || fail "vLLM diagnostic $name failed, see $E15_OUT_DIR/$name.log"
+      grep -q '"bf16_reduced_precision_reduction": "False"' "$E15_OUT_DIR/$name/record.json" \
         || fail "$name record.json does not confirm bf16_reduced_precision_reduction=False"
-      kv=$(grep -o "GPU KV cache size: [0-9,]*" "$VLLM_OUT/$name.log" | tr -cd 0-9)
+      kv=$(grep -o "GPU KV cache size: [0-9,]*" "$E15_OUT_DIR/$name.log" | tr -cd 0-9)
       [ "${kv:-0}" -ge "$KV_NEEDED" ] \
         || fail "$name: KV cache of ${kv:-unknown} tokens, want $KV_NEEDED"
-      PYTHONPATH="$WS/src" python -m crossmismatchbench.cli verify "$VLLM_OUT/$name" \
+      PYTHONPATH="$WS/src" python -m crossmismatchbench.cli verify "$E15_OUT_DIR/$name" \
         || fail "verify $name"
     done
 
     for name in serial-1 batch-1; do
-      cmp_dir="$VLLM_OUT/compare/default-vs-flag-off-$name"
+      cmp_dir="$E15_OUT_DIR/compare/default-vs-flag-off-$name"
       if [ ! -f "$cmp_dir/summary.json" ]; then
         if [ -e "$cmp_dir" ]; then
-          mv "$cmp_dir" "$VLLM_OUT/compare/preempted-$name-${SLURM_JOB_ID:-requeue}-$(date +%s)"
+          mv "$cmp_dir" "$E15_OUT_DIR/compare/preempted-$name-${SLURM_JOB_ID:-requeue}-$(date +%s)"
         fi
         PYTHONPATH="$WS/src" python -m crossmismatchbench.cli compare \
-          "$VLLM_REF_ROOT/$name" "$VLLM_OUT/$name" \
+          "$E15_REF_DIR/$name" "$E15_OUT_DIR/$name" \
           --out "$cmp_dir" \
           || fail "compare default vs flag-off $name"
       fi
       cat "$cmp_dir/report.md"
     done
 
-    (cd "$VLLM_OUT" && find . -type f ! -name SHA256SUMS ! -path './logs/*' ! -path './preempted-*' -print0 | xargs -0 sha256sum > SHA256SUMS)
+    (cd "$E15_OUT_DIR" && find . -type f ! -name SHA256SUMS ! -path './logs/*' ! -path './preempted-*' -print0 | xargs -0 sha256sum > SHA256SUMS)
   )
   echo "ok Part B (vLLM E15 diagnostic)"
 else
-  echo "skip completed Part B ($VLLM_OUT/SHA256SUMS exists)"
+  echo "skip completed Part B ($E15_OUT_DIR/SHA256SUMS exists)"
 fi
 
-du -sh "$E5_OUT" "$VLLM_OUT"
+du -sh "$E5_OUT" "$E15_OUT_DIR"
 echo E15_PHASE2_DIAG_A100_DONE
