@@ -24,6 +24,10 @@ just a label):
     linear_override  "<module_path>:<attr_name>[@<selector>]": replaces selected nn.Linear
                      modules with OverrideLinear (override.py, ADR 0005), routing forward
                      through a drop-in kernel callable on both tier 1 and tier 2
+    non_mma_override "<module_path>:<attr_name>[@<selector>]": replaces selected non-MMA
+                     modules (norms, activations, rotary embeddings) with OverrideModule
+                     (override.py), routing forward through a drop-in callable on both
+                     tier 1 and tier 2
     fault        tooling checks only: "ulp_away@<parameter name>" moves every bf16 element of
                  that parameter one ULP away from zero, so a drill-down can be checked against
                  a fault at a known step. Recorded like any component, so replay rebuilds it;
@@ -198,6 +202,10 @@ def realize_components(model: torch.nn.Module, components: Sequence["Component"]
             from .override import apply_linear_override
 
             apply_linear_override(model, c.name)
+        elif c.role == "non_mma_override":
+            from .override import apply_non_mma_override
+
+            apply_non_mma_override(model, c.name)
         elif c.role == "fault":
             apply_fault(model, c.name)
         else:

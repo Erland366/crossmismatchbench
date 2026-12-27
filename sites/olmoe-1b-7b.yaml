@@ -12,11 +12,13 @@ dims: {d_model: 2048, n_heads: 16, n_kv_heads: 16, d_head: 128, d_ff: 1024, n_ex
 steps:
   - id: embed
     op: embedding
+    compute_class: non_mma
     math: "h = E[tokens]"
     inputs: [tokens]
     shape: [B, T, d_model]
   - id: rope_table
     op: rotary
+    compute_class: non_mma
     math: "cos, sin = cos/sin(positions * inv_freq), theta 10000"
     inputs: [positions]
     shape: [2, B, T, d_head]
@@ -26,81 +28,97 @@ first_layer_input: embed
 layer_steps:
   - id: "L{i}.attn_norm"
     op: norm
+    compute_class: non_mma
     math: "a = RMSNorm(h; w_in, eps=1e-5)"
     inputs: ["{layer_input}"]
     shape: [B, T, d_model]
   - id: "L{i}.attn.q"
     op: gemm
+    compute_class: mma
     math: "q = a Wq^T"
     inputs: ["L{i}.attn_norm"]
     shape: [B, T, n_heads*d_head]
   - id: "L{i}.attn.k"
     op: gemm
+    compute_class: mma
     math: "k = a Wk^T"
     inputs: ["L{i}.attn_norm"]
     shape: [B, T, n_kv_heads*d_head]
   - id: "L{i}.attn.v"
     op: gemm
+    compute_class: mma
     math: "v = a Wv^T"
     inputs: ["L{i}.attn_norm"]
     shape: [B, T, n_kv_heads*d_head]
   - id: "L{i}.attn.q_norm"
     op: norm
+    compute_class: non_mma
     math: "q~ = RMSNorm(q; w_q) over all heads together"
     inputs: ["L{i}.attn.q"]
     shape: [B, T, n_heads*d_head]
   - id: "L{i}.attn.k_norm"
     op: norm
+    compute_class: non_mma
     math: "k~ = RMSNorm(k; w_k) over all heads together"
     inputs: ["L{i}.attn.k"]
     shape: [B, T, n_kv_heads*d_head]
   - id: "L{i}.attn.rope"
     op: rotary
+    compute_class: non_mma
     math: "q' = q~*cos + rotate_half(q~)*sin; k' likewise"
     inputs: ["L{i}.attn.q_norm", "L{i}.attn.k_norm", rope_table]
     shape: [B, n_heads+n_kv_heads, T, d_head]
   - id: "L{i}.attn.sdpa"
     op: attention
+    compute_class: mma_hybrid
     math: "o = softmax(q' k'^T / sqrt(d_head) + causal_mask) v"
     inputs: ["L{i}.attn.rope", "L{i}.attn.v"]
     shape: [B, T, n_heads*d_head]
   - id: "L{i}.attn.o"
     op: gemm
+    compute_class: mma
     math: "y = o Wo^T"
     inputs: ["L{i}.attn.sdpa"]
     shape: [B, T, d_model]
   - id: "L{i}.attn_residual"
     op: residual
+    compute_class: non_mma
     math: "h' = h + y"
     inputs: ["{layer_input}", "L{i}.attn.o"]
     shape: [B, T, d_model]
   - id: "L{i}.mlp_norm"
     op: norm
+    compute_class: non_mma
     math: "m = RMSNorm(h'; w_post, eps=1e-5)"
     inputs: ["L{i}.attn_residual"]
     shape: [B, T, d_model]
   - id: "L{i}.moe.router_logits"
     op: router
+    compute_class: mma
     math: "r = m Wr^T"
     inputs: ["L{i}.mlp_norm"]
     shape: [B*T, n_experts]
   - id: "L{i}.moe.route_weights"
     op: top_k
+    compute_class: non_mma
     math: "w = top-8 values of softmax(r) in fp32, cast to bf16 (norm_topk_prob false)"
     inputs: ["L{i}.moe.router_logits"]
     shape: [B*T, top_k]
   - id: "L{i}.moe.route_experts"
     op: top_k
+    compute_class: non_mma
     math: "e = indices of the top-8 of softmax(r)"
     inputs: ["L{i}.moe.router_logits"]
     shape: [B*T, top_k]
   - id: "L{i}.moe.experts"
     op: grouped_gemm
+    compute_class: mma
     math: "x = sum_j w_j * Down_ej(silu(Gate_ej m) * Up_ej m)"
     inputs: ["L{i}.mlp_norm", "L{i}.moe.route_experts", "L{i}.moe.route_weights"]
     shape: [B, T, d_model]
   - id: "L{i}.mlp_residual"
     op: residual
+    compute_class: non_mma
     math: "h'' = h' + x"
     inputs: ["L{i}.attn_residual", "L{i}.moe.experts"]
     shape: [B, T, d_model]
@@ -108,11 +126,13 @@ layer_steps:
 final_steps:
   - id: final_norm
     op: norm
+    compute_class: non_mma
     math: "f = RMSNorm(h_last; w_final, eps=1e-5)"
     inputs: ["{last_layer}"]
     shape: [B, T, d_model]
   - id: lm_head
     op: lm_head
+    compute_class: mma
     math: "z = f W_lm^T (untied)"
     inputs: [final_norm]
     shape: [B, T, vocab]

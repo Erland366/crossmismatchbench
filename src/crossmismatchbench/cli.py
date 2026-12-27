@@ -7,7 +7,8 @@ Subcommands:
     cmb verify       Verify SHA256SUMS and print a concise summary of a recorded run bundle
     cmb report       Print the terminal summary or Markdown report from a comparison dir
     cmb drilldown    Summarize an existing replay.json or run PyTorch site-level local replay
-    cmb eval-kernel  Evaluate a drop-in linear_override kernel on Tier 1 and/or Tier 2
+    cmb eval-kernel  Evaluate a drop-in linear_override and/or non_mma_override kernel on Tier 1 and/or Tier 2
+    cmb probe-l0     Record or compare L0 non-MMA (bit-exact PASS/FAIL) and MMA (graded) probe suites
 """
 
 from __future__ import annotations
@@ -19,9 +20,17 @@ from pathlib import Path
 from typing import Sequence
 
 from .levels import Vendor
+from .probes.non_mma import (
+    VALID_SUITES as VALID_L0_SUITES,
+    compare_l0_captures,
+    render_l0_markdown,
+    render_l0_terminal,
+    run_l0_suite,
+)
 from .record import RunRole
 from .vllm_tool.compare import VALID_KINDS, compare_vllm_runs
 from .vllm_tool.drilldown_bridge import (
+    VALID_COMPUTE_CLASSES,
     render_drilldown_terminal,
     render_eval_kernel_terminal,
     run_drilldown,
@@ -213,11 +222,18 @@ def _build_parser() -> argparse.ArgumentParser:
     dd_p.add_argument("--purpose", default="", help="Calibration purpose (when --kind calibration).")
     dd_p.add_argument("--checkpoint-verified", action="store_true")
     dd_p.add_argument("--top-n", type=int, default=15, help="Top individual local-mismatch sites to list (default: 15).")
+    dd_p.add_argument(
+        "--class",
+        dest="compute_class",
+        choices=VALID_COMPUTE_CLASSES,
+        default="all",
+        help="Filter sites by hardware compute class: all, non_mma, mma, or mma_hybrid (default: all).",
+    )
 
     # ------------------------------------------------------------- eval-kernel
     ek_p = sub.add_parser(
         "eval-kernel",
-        help="Evaluate a drop-in linear_override kernel on Tier 1 (single-operator) and/or Tier 2 (full model).",
+        help="Evaluate a drop-in linear_override and/or non_mma_override kernel on Tier 1 and/or Tier 2.",
     )
     ek_p.add_argument("--reference", required=True, type=Path, help="Reference score run directory.")
     ek_p.add_argument("--model-path", required=True, type=Path, help="Local HF model snapshot directory.")
@@ -225,8 +241,20 @@ def _build_parser() -> argparse.ArgumentParser:
     ek_p.add_argument("--inventory", required=True, type=Path, help="Target operator inventory YAML.")
     ek_p.add_argument(
         "--override",
-        required=True,
-        help="Drop-in override spec: '<module>:<callable>[@<selector>]' (e.g. crossmismatchbench.override:fp32_linear@down_proj).",
+        default=None,
+        help="Drop-in linear override spec: '<module>:<callable>[@<selector>]' (e.g. crossmismatchbench.override:fp32_linear@down_proj).",
+    )
+    ek_p.add_argument(
+        "--non-mma-override",
+        default=None,
+        help="Drop-in non-MMA override spec: '<module>:<callable>[@<selector>]' (e.g. crossmismatchbench.override:fp32_rmsnorm@all_norms).",
+    )
+    ek_p.add_argument(
+        "--class",
+        dest="compute_class",
+        choices=VALID_COMPUTE_CLASSES,
+        default="all",
+        help="Optional compute class filter for Tier-1 steps: all, non_mma, mma, or mma_hybrid (default: all).",
     )
     ek_p.add_argument("--out", required=True, type=Path, help="Output directory (must not exist or be non-empty).")
     ek_p.add_argument("--tier", choices=["1", "2", "both"], default="1", help="Evaluation tier: 1, 2, or both (default: 1).")
@@ -240,6 +268,29 @@ def _build_parser() -> argparse.ArgumentParser:
     ek_p.add_argument("--cross-generation", action="store_true")
     ek_p.add_argument("--purpose", default="")
     ek_p.add_argument("--checkpoint-verified", action="store_true")
+
+    # ---------------------------------------------------------------- probe-l0
+    l0_p = sub.add_parser(
+        "probe-l0",
+        help="Record or compare L0 non-MMA (strict bit-exact PASS/FAIL) and MMA (graded) probe suites.",
+    )
+    l0_sub = l0_p.add_subparsers(dest="l0_action", required=True)
+    l0_rec = l0_sub.add_parser("record", help="Record an L0 probe suite capture on CPU or GPU.")
+    l0_rec.add_argument("--out", required=True, type=Path, help="Output directory (must not exist or be non-empty).")
+    l0_rec.add_argument(
+        "--suite",
+        choices=VALID_L0_SUITES,
+        default="both",
+        help="Which suite to run: non_mma, mma, or both (default: both).",
+    )
+    l0_rec.add_argument("--device", default="cuda:0", help="Torch device (default: cuda:0).")
+    l0_rec.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16", help="Probe dtype (default: bf16).")
+
+    l0_cmp = l0_sub.add_parser("compare", help="Compare two recorded L0 probe captures (CPU-only).")
+    l0_cmp.add_argument("reference", type=Path, help="Reference L0 capture directory.")
+    l0_cmp.add_argument("target", type=Path, help="Target L0 capture directory.")
+    l0_cmp.add_argument("--out", type=Path, default=None, help="Optional output directory for l0_comparison.json and l0_report.md.")
+    l0_cmp.add_argument("--markdown", action="store_true", help="Print Markdown report instead of terminal summary.")
 
     return parser
 
@@ -390,6 +441,7 @@ def _cmd_drilldown(args: argparse.Namespace) -> int:
         purpose=args.purpose,
         checkpoint_verified=args.checkpoint_verified,
         top_n=args.top_n,
+        compute_class=args.compute_class,
     )
     print(render_drilldown_terminal(summary))
     print(f"Report written to: {args.out / 'drilldown_report.md'}")
@@ -405,6 +457,8 @@ def _cmd_eval_kernel(args: argparse.Namespace) -> int:
         inventory_path=args.inventory,
         override_spec=args.override,
         out_dir=args.out,
+        non_mma_override_spec=args.non_mma_override,
+        compute_class=args.compute_class,
         tier=args.tier,
         target_run_dir=args.target_run,
         ref_inventory_path=args.reference_inventory,
@@ -420,6 +474,32 @@ def _cmd_eval_kernel(args: argparse.Namespace) -> int:
     print(render_eval_kernel_terminal(summary))
     print(f"Report written to: {args.out / 'eval_kernel_report.md'}")
     return 0
+
+
+def _cmd_probe_l0(args: argparse.Namespace) -> int:
+    if args.l0_action == "record":
+        meta = run_l0_suite(
+            out_dir=args.out,
+            suite=args.suite,
+            device=args.device,
+            dtype=args.dtype,
+        )
+        n_ops = len(meta.get("ops") or {})
+        print(
+            f"L0 RECORD OK {args.out} | suite={meta.get('suite')} | dtype={meta.get('dtype')} "
+            f"| device={meta.get('device')} | ops={n_ops}"
+        )
+        return 0
+    if args.l0_action == "compare":
+        cmp = compare_l0_captures(args.reference, args.target, out_dir=args.out)
+        if args.markdown:
+            print(render_l0_markdown(cmp))
+        else:
+            print(render_l0_terminal(cmp))
+        if args.out is not None:
+            print(f"Report written to: {args.out / 'l0_report.md'}")
+        return 0
+    raise ValueError(f"unknown probe-l0 action {args.l0_action!r}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -438,6 +518,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_drilldown(args)
         if args.command == "eval-kernel":
             return _cmd_eval_kernel(args)
+        if args.command == "probe-l0":
+            return _cmd_probe_l0(args)
     except (ValueError, FileExistsError, FileNotFoundError, KeyError, RuntimeError) as exc:
         print(f"cmb error: {exc}", file=sys.stderr)
         return 1

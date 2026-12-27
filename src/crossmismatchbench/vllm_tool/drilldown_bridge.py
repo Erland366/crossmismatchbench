@@ -19,6 +19,9 @@ from typing import Any, Mapping, Sequence
 
 _LAYER_PREFIX_RE = re.compile(r"^L\d+\.")
 
+VALID_COMPUTE_CLASSES: tuple[str, ...] = ("all", "non_mma", "mma", "mma_hybrid")
+_COMPUTE_CLASS_ORDER: tuple[str, ...] = ("non_mma", "mma", "mma_hybrid")
+
 _SITE_TYPE_TO_SELECTOR: dict[str, str] = {
     "mlp.down": "down_proj",
     "mlp.up": "up_proj",
@@ -29,6 +32,24 @@ _SITE_TYPE_TO_SELECTOR: dict[str, str] = {
     "attn.o": "o_proj",
     "lm_head": "lm_head",
 }
+
+_SITE_TYPE_TO_NON_MMA_SELECTOR: dict[str, str] = {
+    "attn_norm": "input_layernorm",
+    "mlp_norm": "post_attention_layernorm",
+    "final_norm": "norm",
+    "attn.q_norm": "q_norm",
+    "attn.k_norm": "k_norm",
+    "mlp.act": "act_fn",
+    "rope_table": "rotary_emb",
+}
+
+
+def _validate_compute_class(compute_class: str) -> str:
+    if compute_class not in VALID_COMPUTE_CLASSES:
+        raise ValueError(
+            f"compute_class must be one of {VALID_COMPUTE_CLASSES}, got {compute_class!r}"
+        )
+    return compute_class
 
 
 def _safe_key(prompt_id: str) -> str:
@@ -59,6 +80,11 @@ def site_type_of(site_id: str) -> str:
 def suggest_selector_for_site_type(site_type: str) -> str | None:
     """Map common transformer site types to `linear_override` module selectors."""
     return _SITE_TYPE_TO_SELECTOR.get(site_type)
+
+
+def suggest_non_mma_selector_for_site_type(site_type: str) -> str | None:
+    """Map common transformer non-MMA site types to `non_mma_override` module selectors."""
+    return _SITE_TYPE_TO_NON_MMA_SELECTOR.get(site_type)
 
 
 class _StatAccumulator:
@@ -110,15 +136,26 @@ def summarize_replay(
     replay_source: Path | Mapping[str, Any],
     *,
     top_n: int = 15,
+    sites_path: Path | str | None = None,
+    compute_class: str = "all",
 ) -> dict[str, Any]:
-    """Summarize a `replay.json` payload (CPU-only) by site type and individual site.
+    """Summarize a `replay.json` payload (CPU-only) by site type, compute class, and site.
 
     Accepts either a `Path` to a JSON file matching `scripts/replay_local.py`'s
     schema or an already-loaded mapping. Integer sites (such as MoE selected
     experts where `sq_err` and `max_abs` are `None`) are handled cleanly.
+
+    Always computes full-replay `by_compute_class`, `non_mma_parity_gate`
+    (zero-tolerance bit-exact gate across all `non_mma` sites), and
+    `mma_boundary` (`mma` and `mma_hybrid` graded summary) before applying any
+    `compute_class` filter to `by_site_type`, `top_local_sites`,
+    `first_local_mismatch`, and `top_offender`.
     """
+    from ..sites import compute_class_for_site_type, load_site_list
+
     if top_n < 0:
         raise ValueError(f"top_n must be >= 0, got {top_n}")
+    _validate_compute_class(compute_class)
     if isinstance(replay_source, (str, Path)):
         path = Path(replay_source)
         data: Mapping[str, Any] = json.loads(path.read_text())
@@ -129,16 +166,29 @@ def summarize_replay(
     if not isinstance(prompts, Mapping) or not prompts:
         raise ValueError("replay payload has no prompts to summarize")
 
+    sites = load_site_list(Path(sites_path)) if sites_path is not None else None
     prompt_ids = list(prompts.keys())
 
+    type_class: dict[str, str] = {}
     type_local: dict[str, _StatAccumulator] = {}
     type_accum: dict[str, _StatAccumulator] = {}
     type_sites: dict[str, set[str]] = {}
+
+    class_local: dict[str, _StatAccumulator] = {c: _StatAccumulator() for c in _COMPUTE_CLASS_ORDER}
+    class_accum: dict[str, _StatAccumulator] = {c: _StatAccumulator() for c in _COMPUTE_CLASS_ORDER}
+    class_sites: dict[str, set[str]] = {c: set() for c in _COMPUTE_CLASS_ORDER}
 
     site_local: dict[str, _StatAccumulator] = {}
     site_accum: dict[str, _StatAccumulator] = {}
 
     first_local_mismatch: list[dict[str, Any]] = []
+
+    def _class_for(stype: str) -> str:
+        cc = type_class.get(stype)
+        if cc is None:
+            cc = compute_class_for_site_type(stype, sites).value
+            type_class[stype] = cc
+        return cc
 
     for stem in prompt_ids:
         site_map = prompts[stem]
@@ -147,10 +197,14 @@ def summarize_replay(
         found_first = False
         for site_id, entry in site_map.items():
             stype = site_type_of(site_id)
+            cc = _class_for(stype)
             type_sites.setdefault(stype, set()).add(site_id)
+            class_sites[cc].add(site_id)
 
             tl = type_local.setdefault(stype, _StatAccumulator())
             ta = type_accum.setdefault(stype, _StatAccumulator())
+            cl = class_local[cc]
+            ca = class_accum[cc]
             sl = site_local.setdefault(site_id, _StatAccumulator())
             sa = site_accum.setdefault(site_id, _StatAccumulator())
 
@@ -158,8 +212,9 @@ def summarize_replay(
             acc = entry.get("accumulated")
             if loc is not None:
                 tl.add(loc)
+                cl.add(loc)
                 sl.add(loc)
-                if not found_first:
+                if not found_first and (compute_class == "all" or cc == compute_class):
                     eq = loc.get("equal_bits")
                     n = int(loc["elements"])
                     if eq is not None and int(eq) < n:
@@ -169,6 +224,7 @@ def summarize_replay(
                                 "prompt": stem,
                                 "site": site_id,
                                 "site_type": stype,
+                                "compute_class": cc,
                                 "diff_elements": n - int(eq),
                                 "elements": n,
                                 "max_abs": float(loc["max_abs"]) if loc.get("max_abs") is not None else None,
@@ -176,15 +232,34 @@ def summarize_replay(
                         )
             if acc is not None:
                 ta.add(acc)
+                ca.add(acc)
                 sa.add(acc)
 
-    by_site_type: list[dict[str, Any]] = []
+    by_compute_class: dict[str, dict[str, Any]] = {}
+    for cls_name in _COMPUTE_CLASS_ORDER:
+        cl = class_local[cls_name]
+        ca = class_accum[cls_name]
+        by_compute_class[cls_name] = {
+            "site_count": len(class_sites[cls_name]),
+            "elements": cl.elements if cl.elements > 0 else ca.elements,
+            "local_diff_elements": cl.diff_elements,
+            "local_diff_frac": cl.diff_frac(),
+            "local_mse": cl.mse(),
+            "local_rmse": cl.rmse(),
+            "local_max_abs": cl.max_abs,
+            "accumulated_diff_elements": ca.diff_elements,
+            "accumulated_diff_frac": ca.diff_frac(),
+            "accumulated_mse": ca.mse(),
+        }
+
+    all_by_site_type: list[dict[str, Any]] = []
     for stype in type_sites:
         tl = type_local[stype]
         ta = type_accum[stype]
-        by_site_type.append(
+        all_by_site_type.append(
             {
                 "site_type": stype,
+                "compute_class": _class_for(stype),
                 "site_count": len(type_sites[stype]),
                 "elements": tl.elements if tl.elements > 0 else ta.elements,
                 "local_diff_elements": tl.diff_elements,
@@ -200,7 +275,7 @@ def summarize_replay(
             }
         )
 
-    by_site_type.sort(
+    all_by_site_type.sort(
         key=lambda r: (
             -r["local_diff_frac"],
             -(r["local_mse"] if r["local_mse"] is not None else -1.0),
@@ -212,11 +287,14 @@ def summarize_replay(
     for site_id in site_local:
         sl = site_local[site_id]
         sa = site_accum[site_id]
+        stype = site_type_of(site_id)
         all_sites.append(
             {
                 "site": site_id,
-                "site_type": site_type_of(site_id),
+                "site_type": stype,
+                "compute_class": _class_for(stype),
                 "elements": sl.elements if sl.elements > 0 else sa.elements,
+                "local_diff_elements": sl.diff_elements,
                 "local_diff_frac": sl.diff_frac(),
                 "local_mse": sl.mse(),
                 "local_rmse": sl.rmse(),
@@ -233,16 +311,79 @@ def summarize_replay(
             r["site"],
         )
     )
-    top_local_sites = all_sites[:top_n] if top_n > 0 else []
+
+    # Gate 1: strict zero-tolerance bit-exact parity gate across ALL non_mma sites.
+    non_mma_cls = by_compute_class["non_mma"]
+    failing_non_mma_site_types = [
+        {
+            "site_type": row["site_type"],
+            "site_count": row["site_count"],
+            "elements": row["elements"],
+            "diff_elements": row["local_diff_elements"],
+            "diff_frac": row["local_diff_frac"],
+            "local_mse": row["local_mse"],
+            "local_max_abs": row["local_max_abs"],
+            "suggested_non_mma_selector": suggest_non_mma_selector_for_site_type(row["site_type"]),
+        }
+        for row in all_by_site_type
+        if row["compute_class"] == "non_mma" and row["local_diff_elements"] > 0
+    ]
+    failing_non_mma_sites = sorted(
+        (
+            {
+                "site": row["site"],
+                "site_type": row["site_type"],
+                "elements": row["elements"],
+                "diff_elements": row["local_diff_elements"],
+                "diff_frac": row["local_diff_frac"],
+                "local_mse": row["local_mse"],
+                "local_max_abs": row["local_max_abs"],
+            }
+            for row in all_sites
+            if row["compute_class"] == "non_mma" and row["local_diff_elements"] > 0
+        ),
+        key=lambda r: (-r["diff_elements"], -(r["local_max_abs"] if r["local_max_abs"] is not None else -1.0), r["site"]),
+    )
+    non_mma_parity_gate: dict[str, Any] = {
+        "status": "PASS" if non_mma_cls["local_diff_elements"] == 0 else "FAIL",
+        "site_count": non_mma_cls["site_count"],
+        "elements": non_mma_cls["elements"],
+        "diff_elements": non_mma_cls["local_diff_elements"],
+        "diff_frac": non_mma_cls["local_diff_frac"],
+        "local_mse": non_mma_cls["local_mse"],
+        "local_max_abs": non_mma_cls["local_max_abs"],
+        "failing_site_types": failing_non_mma_site_types,
+        "failing_sites": failing_non_mma_sites,
+    }
+
+    # Gate 2: graded summary across ALL mma and mma_hybrid sites.
+    mma_boundary: dict[str, Any] = {
+        "mma": by_compute_class["mma"],
+        "mma_hybrid": by_compute_class["mma_hybrid"],
+        "top_mma_site_types": [
+            row for row in all_by_site_type if row["compute_class"] in ("mma", "mma_hybrid")
+        ],
+    }
+
+    if compute_class == "all":
+        by_site_type = all_by_site_type
+        filtered_sites = all_sites
+    else:
+        by_site_type = [row for row in all_by_site_type if row["compute_class"] == compute_class]
+        filtered_sites = [row for row in all_sites if row["compute_class"] == compute_class]
+
+    top_local_sites = filtered_sites[:top_n] if top_n > 0 else []
 
     top_offender: dict[str, Any] | None = None
     for row in by_site_type:
         if row["local_diff_frac"] > 0.0:
             top_offender = {
                 "site_type": row["site_type"],
+                "compute_class": row["compute_class"],
                 "local_diff_frac": row["local_diff_frac"],
                 "local_mse": row["local_mse"],
                 "suggested_selector": suggest_selector_for_site_type(row["site_type"]),
+                "suggested_non_mma_selector": suggest_non_mma_selector_for_site_type(row["site_type"]),
             }
             break
 
@@ -250,9 +391,13 @@ def summarize_replay(
         "n_prompts": len(prompt_ids),
         "prompt_ids": prompt_ids,
         "total_sites": len(site_local),
+        "compute_class": compute_class,
         "environment": dict(data.get("environment") or {}),
         "labels": list(data.get("labels") or []),
         "target_stack": dict(data.get("target_stack") or {}),
+        "by_compute_class": by_compute_class,
+        "non_mma_parity_gate": non_mma_parity_gate,
+        "mma_boundary": mma_boundary,
         "by_site_type": by_site_type,
         "top_local_sites": top_local_sites,
         "first_local_mismatch": first_local_mismatch,
@@ -315,13 +460,28 @@ def _stack_summary_line(stack: Mapping[str, Any]) -> str:
     parts = [f"{vendor}/{device}"]
     if gen:
         parts.append(f"({gen})")
-    extras = [f"{role}={comps[role]}" for role in ("gemm", "attention", "experts", "linear_override") if role in comps]
+    extras = [
+        f"{role}={comps[role]}"
+        for role in ("gemm", "attention", "experts", "linear_override", "non_mma_override")
+        if role in comps
+    ]
     if extras:
         parts.append("[" + ", ".join(extras) + "]")
     return " ".join(parts)
 
 
 # --------------------------------------------------------- drill-down rendering
+
+
+def _non_mma_hint_selector(failing_site_types: Sequence[Mapping[str, Any]]) -> str:
+    selectors: list[str] = []
+    for row in failing_site_types:
+        sel = row.get("suggested_non_mma_selector") or suggest_non_mma_selector_for_site_type(
+            str(row.get("site_type", ""))
+        )
+        if sel and sel not in selectors:
+            selectors.append(sel)
+    return ",".join(selectors) if selectors else "<selector>"
 
 
 def render_drilldown_markdown(summary: Mapping[str, Any]) -> str:
@@ -335,7 +495,7 @@ def render_drilldown_markdown(summary: Mapping[str, Any]) -> str:
         st = offender["site_type"]
         diff_s = _fmt_pct(offender["local_diff_frac"])
         mse_s = _fmt_float(offender["local_mse"])
-        sel = offender.get("suggested_selector")
+        sel = offender.get("suggested_selector") or offender.get("suggested_non_mma_selector")
         sel_txt = f"; suggested override selector: `{sel}`" if sel else ""
         lines.append(
             f"**Verdict:** Top local mismatch source is `{st}` "
@@ -345,25 +505,108 @@ def render_drilldown_markdown(summary: Mapping[str, Any]) -> str:
 
     lines.append(f"- **Prompts replayed:** {summary.get('n_prompts', 0)}")
     lines.append(f"- **Compared sites:** {summary.get('total_sites', 0)}")
+    cc_filter = summary.get("compute_class", "all")
+    if cc_filter and cc_filter != "all":
+        lines.append(f"- **Compute class filter:** `{cc_filter}`")
     lines.append(f"- **Target stack:** {_stack_summary_line(summary.get('target_stack', {}))}")
     labels = summary.get("labels") or []
     if labels:
         lines.append(f"- **Labels:** {'; '.join(str(x) for x in labels)}")
     lines.append("")
 
+    # Gate 1: strict zero-tolerance Non-MMA Parity Gate
+    gate1 = summary.get("non_mma_parity_gate")
+    if isinstance(gate1, Mapping):
+        status = str(gate1.get("status", "PASS"))
+        lines.append(f"## Gate 1 — Non-MMA Parity Gate (`{status}`)")
+        lines.append("")
+        if status == "PASS":
+            lines.append(
+                f"**PASS:** All **{gate1.get('site_count', 0)}** `non_mma` site(s) "
+                f"({gate1.get('elements', 0)} elements) matched bit-for-bit locally (`0` differing elements)."
+            )
+            lines.append("")
+        else:
+            lines.append(
+                f"**FAIL:** **{gate1.get('diff_elements', 0)}** / {gate1.get('elements', 0)} elements "
+                f"({_fmt_pct(gate1.get('diff_frac'))}) differ locally across "
+                f"**{gate1.get('site_count', 0)}** `non_mma` site(s) "
+                f"(local MSE {_fmt_float(gate1.get('local_mse'))}, "
+                f"max |diff| {_fmt_float(gate1.get('local_max_abs'))})."
+            )
+            lines.append("")
+            failing_types = gate1.get("failing_site_types") or []
+            if failing_types:
+                lines.append(
+                    "| Failing Non-MMA Site Type | Sites | Diff Elements | Total Elements "
+                    "| Local Diff % | Local MSE | Local Max |diff| | Non-MMA Selector |"
+                )
+                lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+                for row in failing_types:
+                    nsel = row.get("suggested_non_mma_selector") or suggest_non_mma_selector_for_site_type(
+                        row["site_type"]
+                    )
+                    nsel_cell = f"`{nsel}`" if nsel else "--"
+                    lines.append(
+                        f"| `{row['site_type']}` | {row['site_count']} | {row['diff_elements']} | "
+                        f"{row['elements']} | {_fmt_pct(row['diff_frac'])} | "
+                        f"{_fmt_float(row['local_mse'])} | {_fmt_float(row['local_max_abs'])} | "
+                        f"{nsel_cell} |"
+                    )
+                lines.append("")
+            hint_sel = _non_mma_hint_selector(failing_types)
+            lines.append("Fix non-MMA parity first with a drop-in non-MMA kernel override:")
+            lines.append("")
+            lines.append("```bash")
+            lines.append(f"cmb eval-kernel --non-mma-override <module:fn>@{hint_sel} \\")
+            lines.append("  --reference <reference-score-run> \\")
+            lines.append("  --model-path <model-dir> \\")
+            lines.append("  --sites <sites.yaml> \\")
+            lines.append("  --inventory <target-inventory.yaml> \\")
+            lines.append("  --compute-class non_mma \\")
+            lines.append("  --tier 1 \\")
+            lines.append("  --out <eval-out-dir>")
+            lines.append("```")
+            lines.append("")
+
+    # Gate 2: graded MMA Boundary Summary
+    gate2 = summary.get("mma_boundary")
+    if isinstance(gate2, Mapping):
+        lines.append("## Gate 2 — MMA Boundary Summary (`mma` + `mma_hybrid`)")
+        lines.append("")
+        lines.append(
+            "| Compute Class | Sites | Elements | Local Diff % | Local MSE | Local RMSE "
+            "| Local Max |diff| | Accum Diff % | Accum MSE |"
+        )
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for cls_name in ("mma", "mma_hybrid"):
+            row = gate2.get(cls_name)
+            if not isinstance(row, Mapping):
+                continue
+            lines.append(
+                f"| `{cls_name}` | {row.get('site_count', 0)} | {row.get('elements', 0)} | "
+                f"{_fmt_pct(row.get('local_diff_frac'))} | {_fmt_float(row.get('local_mse'))} | "
+                f"{_fmt_float(row.get('local_rmse'))} | {_fmt_float(row.get('local_max_abs'))} | "
+                f"{_fmt_pct(row.get('accumulated_diff_frac'))} | {_fmt_float(row.get('accumulated_mse'))} |"
+            )
+        lines.append("")
+
     # Table 1: by site type
     lines.append("## Local vs Accumulated Mismatch by Site Type")
     lines.append("")
     lines.append(
-        "| Site Type | Sites | Local Diff % | Local MSE | Local RMSE | Local Max |diff| "
+        "| Site Type | Class | Sites | Local Diff % | Local MSE | Local RMSE | Local Max |diff| "
         "| Accum Diff % | Accum MSE | Selector |"
     )
-    lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
+    lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
     for row in summary.get("by_site_type", ()):
-        sel = suggest_selector_for_site_type(row["site_type"])
+        sel = suggest_selector_for_site_type(row["site_type"]) or suggest_non_mma_selector_for_site_type(
+            row["site_type"]
+        )
         sel_cell = f"`{sel}`" if sel else "--"
+        cls_cell = f"`{row['compute_class']}`" if row.get("compute_class") else "--"
         lines.append(
-            f"| `{row['site_type']}` | {row['site_count']} | {_fmt_pct(row['local_diff_frac'])} | "
+            f"| `{row['site_type']}` | {cls_cell} | {row['site_count']} | {_fmt_pct(row['local_diff_frac'])} | "
             f"{_fmt_float(row['local_mse'])} | {_fmt_float(row['local_rmse'])} | "
             f"{_fmt_float(row['local_max_abs'])} | {_fmt_pct(row['accumulated_diff_frac'])} | "
             f"{_fmt_float(row['accumulated_mse'])} | {sel_cell} |"
@@ -378,13 +621,14 @@ def render_drilldown_markdown(summary: Mapping[str, Any]) -> str:
         lines.append("No individual sites recorded.")
     else:
         lines.append(
-            "| Site | Type | Local Diff % | Local MSE | Local RMSE | Local Max |diff| "
+            "| Site | Type | Class | Local Diff % | Local MSE | Local RMSE | Local Max |diff| "
             "| Accum Diff % | Accum MSE |"
         )
-        lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        lines.append("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
         for row in top_sites:
+            cls_cell = f"`{row['compute_class']}`" if row.get("compute_class") else "--"
             lines.append(
-                f"| `{row['site']}` | `{row['site_type']}` | {_fmt_pct(row['local_diff_frac'])} | "
+                f"| `{row['site']}` | `{row['site_type']}` | {cls_cell} | {_fmt_pct(row['local_diff_frac'])} | "
                 f"{_fmt_float(row['local_mse'])} | {_fmt_float(row['local_rmse'])} | "
                 f"{_fmt_float(row['local_max_abs'])} | {_fmt_pct(row['accumulated_diff_frac'])} | "
                 f"{_fmt_float(row['accumulated_mse'])} |"
@@ -414,6 +658,9 @@ def render_drilldown_markdown(summary: Mapping[str, Any]) -> str:
         lines.append("No local mismatch was detected; no kernel override is needed.")
     else:
         selector = offender.get("suggested_selector")
+        non_mma_selector = offender.get("suggested_non_mma_selector") or suggest_non_mma_selector_for_site_type(
+            offender["site_type"]
+        )
         if selector:
             lines.append(
                 f"To evaluate a replacement linear kernel targeting `{offender['site_type']}` "
@@ -436,47 +683,127 @@ def render_drilldown_markdown(summary: Mapping[str, Any]) -> str:
                 "Pass `--tier both` (and `--target-run <baseline-target-run>`) to follow Tier-1 "
                 "operator verification with full-model Tier-2 score-mode logit evaluation."
             )
+        elif non_mma_selector:
+            lines.append(
+                f"To evaluate a replacement non-MMA kernel targeting `{offender['site_type']}` "
+                f"(module selector `{non_mma_selector}`) in isolated Tier-1 replay first, run:"
+            )
+            lines.append("")
+            lines.append("```bash")
+            lines.append(
+                f"cmb eval-kernel --non-mma-override <module:fn>@{non_mma_selector} \\"
+            )
+            lines.append("  --reference <reference-score-run> \\")
+            lines.append("  --model-path <model-dir> \\")
+            lines.append("  --sites <sites.yaml> \\")
+            lines.append("  --inventory <target-inventory.yaml> \\")
+            lines.append("  --compute-class non_mma \\")
+            lines.append("  --tier 1 \\")
+            lines.append("  --out <eval-out-dir>")
+            lines.append("```")
+            lines.append("")
+            lines.append(
+                "Pass `--tier both` (and `--target-run <baseline-target-run>`) to follow Tier-1 "
+                "operator verification with full-model Tier-2 score-mode logit evaluation."
+            )
         else:
             lines.append(
                 f"Top local mismatch site type `{offender['site_type']}` does not map directly to a "
-                "standard `nn.Linear` module selector. Inspect the top individual sites above or pass "
-                "an explicit selector to `cmb eval-kernel --override <module:fn>@<selector>`."
+                "standard linear or non-MMA module selector. Inspect the top individual sites above "
+                "or pass an explicit selector to `cmb eval-kernel --override <module:fn>@<selector>` "
+                "or `--non-mma-override <module:fn>@<selector>`."
             )
     lines.append("")
     return "\n".join(lines)
 
 
 def render_drilldown_terminal(summary: Mapping[str, Any]) -> str:
-    """Render a concise 10-15 line terminal summary of a drill-down replay."""
+    """Render a concise terminal summary of a drill-down replay."""
+    cc_filter = summary.get("compute_class", "all")
+    cc_part = f" | class={cc_filter}" if cc_filter and cc_filter != "all" else ""
     lines: list[str] = [
         f"Drill-Down Summary | prompts={summary.get('n_prompts', 0)} | "
-        f"sites={summary.get('total_sites', 0)} | target={_stack_summary_line(summary.get('target_stack', {}))}",
+        f"sites={summary.get('total_sites', 0)}{cc_part} | "
+        f"target={_stack_summary_line(summary.get('target_stack', {}))}",
     ]
+
+    gate1 = summary.get("non_mma_parity_gate")
+    if isinstance(gate1, Mapping):
+        status = str(gate1.get("status", "PASS"))
+        if status == "PASS":
+            lines.append(
+                f"Gate 1 — Non-MMA Parity Gate: PASS "
+                f"(0/{gate1.get('elements', 0)} elems differ across {gate1.get('site_count', 0)} sites)"
+            )
+        else:
+            lines.append(
+                f"Gate 1 — Non-MMA Parity Gate: FAIL "
+                f"({gate1.get('diff_elements', 0)}/{gate1.get('elements', 0)} elems, "
+                f"{_fmt_pct(gate1.get('diff_frac'))}, max|diff|={_fmt_float(gate1.get('local_max_abs'))})"
+            )
+            failing_types = gate1.get("failing_site_types") or []
+            if failing_types:
+                top_fail = ", ".join(
+                    f"{r['site_type']} ({r['diff_elements']} elems)" for r in failing_types[:4]
+                )
+                lines.append(f"  Failing non-MMA: {top_fail}")
+            hint_sel = _non_mma_hint_selector(failing_types)
+            lines.append(
+                f"  Fix hint:  cmb eval-kernel --non-mma-override <module:fn>@{hint_sel} "
+                "--reference <ref-run> --model-path <model> --sites <sites.yaml> --inventory <inv.yaml> --out <dir>"
+            )
+
+    gate2 = summary.get("mma_boundary")
+    if isinstance(gate2, Mapping):
+        lines.append("Gate 2 — MMA Boundary Summary:")
+        for cls_name in ("mma", "mma_hybrid"):
+            row = gate2.get(cls_name)
+            if not isinstance(row, Mapping):
+                continue
+            lines.append(
+                f"  {cls_name:<10s} sites={row.get('site_count', 0):<4d} "
+                f"local={_fmt_pct(row.get('local_diff_frac')):>7s}  "
+                f"mse={_fmt_float(row.get('local_mse')):>10s}  "
+                f"rmse={_fmt_float(row.get('local_rmse')):>10s}  "
+                f"max|diff|={_fmt_float(row.get('local_max_abs'))}"
+            )
+
     offender = summary.get("top_offender")
     if offender is None:
         lines.append("Verdict:   EXACT MATCH (0 local mismatches across all compared sites)")
     else:
-        sel = offender.get("suggested_selector") or "n/a"
+        sel = offender.get("suggested_selector") or offender.get("suggested_non_mma_selector") or "n/a"
         lines.append(
             f"Verdict:   #1 local mismatch = {offender['site_type']} "
             f"(local diff {_fmt_pct(offender['local_diff_frac'])}, "
             f"MSE {_fmt_float(offender['local_mse'])}, selector={sel})"
         )
-    lines.append("Top site types (local diff % | local MSE | accum diff % | selector):")
+    lines.append("Top site types (class | local diff % | local MSE | accum diff % | selector):")
     for row in list(summary.get("by_site_type", ()))[:5]:
-        sel = suggest_selector_for_site_type(row["site_type"]) or "--"
+        sel = (
+            suggest_selector_for_site_type(row["site_type"])
+            or suggest_non_mma_selector_for_site_type(row["site_type"])
+            or "--"
+        )
+        cls_tag = str(row.get("compute_class") or "--")
         lines.append(
-            f"  {row['site_type']:<18s} "
+            f"  {row['site_type']:<18s} [{cls_tag:<10s}] "
             f"local={_fmt_pct(row['local_diff_frac']):>7s}  "
             f"mse={_fmt_float(row['local_mse']):>10s}  "
             f"accum={_fmt_pct(row['accumulated_diff_frac']):>7s}  "
             f"selector={sel}"
         )
-    if offender is not None and offender.get("suggested_selector"):
-        lines.append(
-            f"Next step: cmb eval-kernel --override <module:fn>@{offender['suggested_selector']} "
-            "--reference <ref-run> --model-path <model> --sites <sites.yaml> --inventory <inv.yaml> --out <dir>"
-        )
+    if offender is not None:
+        if offender.get("suggested_selector"):
+            lines.append(
+                f"Next step: cmb eval-kernel --override <module:fn>@{offender['suggested_selector']} "
+                "--reference <ref-run> --model-path <model> --sites <sites.yaml> --inventory <inv.yaml> --out <dir>"
+            )
+        elif offender.get("suggested_non_mma_selector"):
+            lines.append(
+                f"Next step: cmb eval-kernel --non-mma-override <module:fn>@{offender['suggested_non_mma_selector']} "
+                "--reference <ref-run> --model-path <model> --sites <sites.yaml> --inventory <inv.yaml> --out <dir>"
+            )
     return "\n".join(lines)
 
 
@@ -546,19 +873,26 @@ def run_drilldown(
     purpose: str = "",
     checkpoint_verified: bool = False,
     top_n: int = 15,
+    compute_class: str = "all",
 ) -> dict[str, Any]:
     """Run drill-down analysis either from an existing `replay.json` (Mode A, CPU)
     or by executing live GPU local-vs-accumulated replay (Mode B).
 
     Refuses to overwrite a non-empty `out_dir`.
     """
+    _validate_compute_class(compute_class)
     out_dir = _ensure_writable_out_dir(out_dir)
 
     if from_replay is not None:
         replay_path = Path(from_replay)
         if not replay_path.is_file():
             raise FileNotFoundError(f"replay file does not exist: {replay_path}")
-        summary = summarize_replay(replay_path, top_n=top_n)
+        summary = summarize_replay(
+            replay_path,
+            top_n=top_n,
+            sites_path=sites_path,
+            compute_class=compute_class,
+        )
         (out_dir / "drilldown_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         (out_dir / "drilldown_report.md").write_text(render_drilldown_markdown(summary))
         return summary
@@ -607,6 +941,12 @@ def run_drilldown(
     cs = compared_sites(sites, ref_inv, tgt_inv)
     if any(len(c.steps) != 1 for c in cs):
         raise ValueError("HF replay handles single-step compared sites only; grouped sites need the target adapter")
+    if compute_class != "all":
+        cs = tuple(c for c in cs if sites.step(c.steps[0]).compute_class.value == compute_class)
+        if not cs:
+            raise ValueError(
+                f"no compared single-step sites match compute_class={compute_class!r} in {sites_path}"
+            )
 
     cap_files = _select_capture_files(
         Path(reference_dir),
@@ -645,7 +985,12 @@ def run_drilldown(
         result["prompts"][stem] = per_site
 
     (out_dir / "replay.json").write_text(json.dumps(result, indent=1) + "\n")
-    summary = summarize_replay(result, top_n=top_n)
+    summary = summarize_replay(
+        result,
+        top_n=top_n,
+        sites_path=sites_path,
+        compute_class=compute_class,
+    )
     (out_dir / "drilldown_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     (out_dir / "drilldown_report.md").write_text(render_drilldown_markdown(summary))
     return summary
@@ -687,7 +1032,7 @@ def _derive_target_stack(
 
     components: list[Any] = []
     for c in ref_stack.components:
-        if c.role == "linear_override":
+        if c.role in ("linear_override", "non_mma_override"):
             continue
         if c.role == "model_impl":
             components.append(Component("model_impl", "hf", transformers.__version__))
@@ -714,29 +1059,69 @@ def _infer_eval_steps(
     model: Any,
     inv: Any,
     sites: Any,
-    override_spec: str,
-    selector: str,
     override_mod: Any,
+    *,
+    override_spec: str | None = None,
+    linear_selector: str | None = None,
+    non_mma_override_spec: str | None = None,
+    non_mma_selector: str | None = None,
+    compute_class: str = "all",
 ) -> list[str]:
     from ..hf import step_capture_rules
-    from ..sites import EXTERNAL_INPUTS
+    from ..sites import EXTERNAL_INPUTS, OperatorKind
 
-    matched_mods = set(override_mod.select_linear_modules(model, selector))
+    _validate_compute_class(compute_class)
+    matched_linear_mods: set[str] = set()
+    if linear_selector is not None:
+        matched_linear_mods = set(override_mod.select_linear_modules(model, linear_selector))
+
+    matched_non_mma_mods: set[str] = set()
+    if non_mma_selector is not None:
+        matched_non_mma_mods = set(override_mod.select_non_mma_modules(model, non_mma_selector))
+
     by_step = {st: rule for st, rule, _ in step_capture_rules(inv)}
     eval_steps: list[str] = []
     for step in sites.steps:
         if set(step.inputs) & EXTERNAL_INPUTS:
             continue
+        if compute_class != "all" and step.compute_class.value != compute_class:
+            continue
         rule = by_step.get(step.id)
         if rule is None:
             continue
+        matched = False
         # Require hook == "output" so steps hooking a linear's input (e.g. mlp.act on down_proj) are excluded.
-        if rule.get("hook") == "output" and rule.get("module") in matched_mods:
+        if matched_linear_mods and rule.get("hook") == "output" and rule.get("module") in matched_linear_mods:
+            matched = True
+        if not matched and matched_non_mma_mods:
+            if rule.get("hook") == "output" and rule.get("module") in matched_non_mma_mods:
+                matched = True
+            elif step.op is OperatorKind.ACTIVATION:
+                # HF inventories capture mlp.act on down_proj's input, while replay_local calls
+                # parent.act_fn on the MLP parent module (rule["module"].rsplit(".", 1)[0]).
+                mod_path = str(rule.get("module", ""))
+                parent_name = mod_path.rsplit(".", 1)[0] if "." in mod_path else ""
+                act_mod = f"{parent_name}.act_fn" if parent_name else "act_fn"
+                if act_mod in matched_non_mma_mods or (parent_name and parent_name in matched_non_mma_mods):
+                    matched = True
+        if matched:
             eval_steps.append(step.id)
     if not eval_steps:
+        details: list[str] = []
+        if override_spec is not None:
+            details.append(
+                f"linear_override={override_spec!r} ({len(matched_linear_mods)} linear module(s), "
+                f"e.g. {sorted(matched_linear_mods)[:5]})"
+            )
+        if non_mma_override_spec is not None:
+            details.append(
+                f"non_mma_override={non_mma_override_spec!r} ({len(matched_non_mma_mods)} non-MMA module(s), "
+                f"e.g. {sorted(matched_non_mma_mods)[:5]})"
+            )
+        cc_note = f" under compute_class={compute_class!r}" if compute_class != "all" else ""
         raise ValueError(
-            f"override {override_spec!r} matched {len(matched_mods)} linear module(s) "
-            f"(e.g. {sorted(matched_mods)[:5]}), but none mapped to capturable output steps in the inventory"
+            f"override(s) [{'; '.join(details)}] matched no Tier-1 replayable steps in the inventory{cc_note} "
+            "(steps fed by external tokens/positions are excluded from Tier 1)"
         )
     return eval_steps
 
@@ -783,14 +1168,28 @@ def _summarize_tier1(
     load_seconds: float,
     baseline_seconds: float,
     override_seconds: float,
+    sites: Any = None,
 ) -> dict[str, Any]:
+    from ..sites import compute_class_for_site_type
+
     overall_base = _StatAccumulator()
     overall_over = _StatAccumulator()
+    non_mma_base = _StatAccumulator()
+    non_mma_over = _StatAccumulator()
+    non_mma_sites: set[str] = set()
+    type_class: dict[str, str] = {}
     type_base: dict[str, _StatAccumulator] = {}
     type_over: dict[str, _StatAccumulator] = {}
     type_sites: dict[str, set[str]] = {}
     site_base: dict[str, _StatAccumulator] = {}
     site_over: dict[str, _StatAccumulator] = {}
+
+    def _class_for(stype: str) -> str:
+        cc = type_class.get(stype)
+        if cc is None:
+            cc = compute_class_for_site_type(stype, sites).value
+            type_class[stype] = cc
+        return cc
 
     prompt_ids = list(override_by_prompt.keys())
     for stem in prompt_ids:
@@ -798,10 +1197,15 @@ def _summarize_tier1(
             b = baseline_by_prompt[stem][s]
             o = override_by_prompt[stem][s]
             stype = site_type_of(s)
+            cc = _class_for(stype)
             type_sites.setdefault(stype, set()).add(s)
 
             overall_base.add(b)
             overall_over.add(o)
+            if cc == "non_mma":
+                non_mma_sites.add(s)
+                non_mma_base.add(b)
+                non_mma_over.add(o)
             type_base.setdefault(stype, _StatAccumulator()).add(b)
             type_over.setdefault(stype, _StatAccumulator()).add(o)
             site_base.setdefault(s, _StatAccumulator()).add(b)
@@ -811,6 +1215,7 @@ def _summarize_tier1(
     for stype in type_sites:
         row = {
             "site_type": stype,
+            "compute_class": _class_for(stype),
             "site_count": len(type_sites[stype]),
             **_compare_pair_stats(type_base[stype], type_over[stype]),
         }
@@ -825,9 +1230,11 @@ def _summarize_tier1(
 
     by_site: list[dict[str, Any]] = []
     for s in eval_steps:
+        stype = site_type_of(s)
         row = {
             "site": s,
-            "site_type": site_type_of(s),
+            "site_type": stype,
+            "compute_class": _class_for(stype),
             **_compare_pair_stats(site_base[s], site_over[s]),
         }
         by_site.append(row)
@@ -839,6 +1246,62 @@ def _summarize_tier1(
         )
     )
 
+    non_mma_parity_gate: dict[str, Any] | None = None
+    if non_mma_sites:
+        non_mma_failing_site_types = [
+            {
+                "site_type": row["site_type"],
+                "site_count": row["site_count"],
+                "elements": row["elements"],
+                "baseline_diff_elements": row["baseline_diff_elements"],
+                "override_diff_elements": row["override_diff_elements"],
+                "override_diff_frac": row["override_diff_frac"],
+                "override_mse": row["override_mse"],
+                "override_max_abs": row["override_max_abs"],
+            }
+            for row in by_site_type
+            if row["compute_class"] == "non_mma" and row["override_diff_elements"] > 0
+        ]
+        non_mma_failing_sites = sorted(
+            (
+                {
+                    "site": row["site"],
+                    "site_type": row["site_type"],
+                    "elements": row["elements"],
+                    "baseline_diff_elements": row["baseline_diff_elements"],
+                    "override_diff_elements": row["override_diff_elements"],
+                    "override_diff_frac": row["override_diff_frac"],
+                    "override_mse": row["override_mse"],
+                    "override_max_abs": row["override_max_abs"],
+                }
+                for row in by_site
+                if row["compute_class"] == "non_mma" and row["override_diff_elements"] > 0
+            ),
+            key=lambda r: (
+                -r["override_diff_elements"],
+                -(r["override_max_abs"] if r["override_max_abs"] is not None else -1.0),
+                r["site"],
+            ),
+        )
+        non_mma_parity_gate = {
+            "status": "PASS" if non_mma_over.diff_elements == 0 else "FAIL",
+            "baseline_status": "PASS" if non_mma_base.diff_elements == 0 else "FAIL",
+            "site_count": len(non_mma_sites),
+            "elements": non_mma_over.elements if non_mma_over.elements > 0 else non_mma_base.elements,
+            "baseline_diff_elements": non_mma_base.diff_elements,
+            "baseline_diff_frac": non_mma_base.diff_frac(),
+            "baseline_mse": non_mma_base.mse(),
+            "baseline_max_abs": non_mma_base.max_abs,
+            "override_diff_elements": non_mma_over.diff_elements,
+            "override_diff_frac": non_mma_over.diff_frac(),
+            "override_mse": non_mma_over.mse(),
+            "override_max_abs": non_mma_over.max_abs,
+            "diff_elements": non_mma_over.diff_elements,
+            "diff_frac": non_mma_over.diff_frac(),
+            "failing_site_types": non_mma_failing_site_types,
+            "failing_sites": non_mma_failing_sites,
+        }
+
     return {
         "n_prompts": len(prompt_ids),
         "prompt_ids": prompt_ids,
@@ -849,6 +1312,7 @@ def _summarize_tier1(
         "baseline_seconds": baseline_seconds,
         "override_seconds": override_seconds,
         "overall": _compare_pair_stats(overall_base, overall_over),
+        "non_mma_parity_gate": non_mma_parity_gate,
         "by_site_type": by_site_type,
         "by_site": by_site,
     }
@@ -951,11 +1415,18 @@ def render_eval_kernel_markdown(summary: Mapping[str, Any]) -> str:
     t2 = summary.get("tier2")
     if t1 is not None:
         ov = t1["overall"]
-        verdict_parts.append(
+        t1_msg = (
             f"Tier-1 ({t1['n_steps']} sites, {t1['n_prompts']} prompt(s)): "
             f"local MSE {_fmt_float(ov['baseline_mse'])} -> {_fmt_float(ov['override_mse'])} "
             f"({_fmt_ratio(ov['mse_ratio'])}, RMSE reduction {_fmt_pct(ov['rmse_reduction'])})"
         )
+        gate = t1.get("non_mma_parity_gate")
+        if isinstance(gate, Mapping):
+            t1_msg += (
+                f"; Non-MMA Parity Gate={gate['status']} "
+                f"({gate['baseline_diff_elements']} -> {gate['override_diff_elements']} diff elems)"
+            )
+        verdict_parts.append(t1_msg)
     if t2 is not None:
         o2 = t2["override_vs_reference"]
         b2 = t2.get("baseline_vs_reference")
@@ -980,7 +1451,13 @@ def render_eval_kernel_markdown(summary: Mapping[str, Any]) -> str:
 
     lines.append(f"**Verdict:** {'; '.join(verdict_parts) if verdict_parts else 'No tiers evaluated.'}")
     lines.append("")
-    lines.append(f"- **Override spec:** `{summary.get('override_spec', '')}`")
+    if summary.get("override_spec"):
+        lines.append(f"- **Override spec:** `{summary['override_spec']}`")
+    if summary.get("non_mma_override_spec"):
+        lines.append(f"- **Non-MMA override spec:** `{summary['non_mma_override_spec']}`")
+    cc_filter = summary.get("compute_class")
+    if cc_filter and cc_filter != "all":
+        lines.append(f"- **Compute class filter:** `{cc_filter}`")
     lines.append(f"- **Tier:** `{summary.get('tier', '')}`")
     lines.append(f"- **Device:** `{summary.get('device', '')}`")
     lines.append(f"- **Reference run:** `{summary.get('reference_dir', '')}`")
@@ -1002,21 +1479,45 @@ def render_eval_kernel_markdown(summary: Mapping[str, Any]) -> str:
             f"baseline {t1['baseline_seconds']:.1f}s, override {t1['override_seconds']:.1f}s)."
         )
         lines.append("")
+        gate = t1.get("non_mma_parity_gate")
+        if isinstance(gate, Mapping):
+            lines.append(f"### Gate 1 — Non-MMA Parity Gate (`{gate['status']}`)")
+            lines.append("")
+            lines.append(
+                f"- **Status:** `{gate['status']}` (baseline: `{gate.get('baseline_status', '--')}`) across "
+                f"**{gate['site_count']}** `non_mma` site(s) ({gate['elements']} elements)"
+            )
+            lines.append(
+                f"- **Differing elements:** `{gate['baseline_diff_elements']}` -> "
+                f"`{gate['override_diff_elements']}` "
+                f"({_fmt_pct(gate['baseline_diff_frac'])} -> {_fmt_pct(gate['override_diff_frac'])}; "
+                f"max |diff| {_fmt_float(gate['baseline_max_abs'])} -> {_fmt_float(gate['override_max_abs'])})"
+            )
+            failing_types = gate.get("failing_site_types") or []
+            if failing_types:
+                still_bad = ", ".join(
+                    f"`{r['site_type']}` ({r['baseline_diff_elements']} -> {r['override_diff_elements']} elems)"
+                    for r in failing_types
+                )
+                lines.append(f"- **Still failing non-MMA site types:** {still_bad}")
+            lines.append("")
         lines.append(
-            "| Scope | Sites | Base Diff % | Over Diff % | Base MSE | Over MSE | MSE Ratio "
+            "| Scope | Class | Sites | Base Diff % | Over Diff % | Base MSE | Over MSE | MSE Ratio "
             "| RMSE Reduction | Base Max |diff| | Over Max |diff| |"
         )
-        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        overall_cls = f"`{cc_filter}`" if cc_filter and cc_filter != "all" else "--"
         lines.append(
-            f"| **overall** | {t1['n_steps']} | {_fmt_pct(ov['baseline_diff_frac'])} | "
+            f"| **overall** | {overall_cls} | {t1['n_steps']} | {_fmt_pct(ov['baseline_diff_frac'])} | "
             f"{_fmt_pct(ov['override_diff_frac'])} | {_fmt_float(ov['baseline_mse'])} | "
             f"{_fmt_float(ov['override_mse'])} | {_fmt_ratio(ov['mse_ratio'])} | "
             f"{_fmt_pct(ov['rmse_reduction'])} | {_fmt_float(ov['baseline_max_abs'])} | "
             f"{_fmt_float(ov['override_max_abs'])} |"
         )
         for row in t1.get("by_site_type", ()):
+            cls_cell = f"`{row['compute_class']}`" if row.get("compute_class") else "--"
             lines.append(
-                f"| `{row['site_type']}` | {row['site_count']} | {_fmt_pct(row['baseline_diff_frac'])} | "
+                f"| `{row['site_type']}` | {cls_cell} | {row['site_count']} | {_fmt_pct(row['baseline_diff_frac'])} | "
                 f"{_fmt_pct(row['override_diff_frac'])} | {_fmt_float(row['baseline_mse'])} | "
                 f"{_fmt_float(row['override_mse'])} | {_fmt_ratio(row['mse_ratio'])} | "
                 f"{_fmt_pct(row['rmse_reduction'])} | {_fmt_float(row['baseline_max_abs'])} | "
@@ -1115,10 +1616,17 @@ def render_eval_kernel_markdown(summary: Mapping[str, Any]) -> str:
 
 def render_eval_kernel_terminal(summary: Mapping[str, Any]) -> str:
     """Render a concise terminal summary of a kernel override evaluation."""
-    lines: list[str] = [
-        f"Kernel Eval | override={summary.get('override_spec', '')} | "
-        f"tier={summary.get('tier', '')} | device={summary.get('device', '')}",
-    ]
+    header_parts: list[str] = ["Kernel Eval"]
+    if summary.get("override_spec"):
+        header_parts.append(f"override={summary['override_spec']}")
+    if summary.get("non_mma_override_spec"):
+        header_parts.append(f"non_mma_override={summary['non_mma_override_spec']}")
+    cc_filter = summary.get("compute_class")
+    if cc_filter and cc_filter != "all":
+        header_parts.append(f"class={cc_filter}")
+    header_parts.append(f"tier={summary.get('tier', '')}")
+    header_parts.append(f"device={summary.get('device', '')}")
+    lines: list[str] = [" | ".join(header_parts)]
     t1 = summary.get("tier1")
     if t1 is not None:
         ov = t1["overall"]
@@ -1128,6 +1636,14 @@ def render_eval_kernel_terminal(summary: Mapping[str, Any]) -> str:
             f"MSE {_fmt_float(ov['baseline_mse'])} -> {_fmt_float(ov['override_mse'])} "
             f"({_fmt_ratio(ov['mse_ratio'])}, RMSE red {_fmt_pct(ov['rmse_reduction'])})"
         )
+        gate = t1.get("non_mma_parity_gate")
+        if isinstance(gate, Mapping):
+            lines.append(
+                f"Gate 1 — Non-MMA Parity Gate: {gate['status']} "
+                f"(baseline {gate['baseline_diff_elements']} -> override {gate['override_diff_elements']} "
+                f"/ {gate['elements']} elems across {gate['site_count']} sites, "
+                f"max|diff|={_fmt_float(gate['override_max_abs'])})"
+            )
         for row in list(t1.get("by_site_type", ()))[:4]:
             lines.append(
                 f"  {row['site_type']:<16s} "
@@ -1172,9 +1688,11 @@ def run_eval_kernel(
     model_path: Path,
     sites_path: Path,
     inventory_path: Path,
-    override_spec: str,
-    out_dir: Path,
+    override_spec: str | None = None,
+    out_dir: Path | None = None,
     *,
+    non_mma_override_spec: str | None = None,
+    compute_class: str = "all",
     tier: str = "1",
     target_run_dir: Path | None = None,
     ref_inventory_path: Path | None = None,
@@ -1190,13 +1708,24 @@ def run_eval_kernel(
     max_prompts: int | None = None,
     continuations_from: Path | None = None,
 ) -> dict[str, Any]:
-    """Evaluate a drop-in `linear_override` kernel via Tier-1 isolated operator
-    replay, Tier-2 full-model score mode, or both.
+    """Evaluate a drop-in `linear_override` and/or `non_mma_override` kernel via
+    Tier-1 isolated operator replay, Tier-2 full-model score mode, or both.
 
     Refuses to overwrite a non-empty `out_dir`.
     """
     if tier not in ("1", "2", "both"):
         raise ValueError(f"tier must be '1', '2', or 'both', got {tier!r}")
+    _validate_compute_class(compute_class)
+    if out_dir is None:
+        raise ValueError("out_dir is required")
+    if override_spec is not None and not str(override_spec).strip():
+        override_spec = None
+    if non_mma_override_spec is not None and not str(non_mma_override_spec).strip():
+        non_mma_override_spec = None
+    if override_spec is None and non_mma_override_spec is None:
+        raise ValueError(
+            "run_eval_kernel requires at least one of override_spec or non_mma_override_spec"
+        )
 
     out_dir = _ensure_writable_out_dir(out_dir)
     reference_dir = Path(reference_dir)
@@ -1224,7 +1753,13 @@ def run_eval_kernel(
     from ..tier1 import Tier1Harness
     from ..workload import Capture, InputSet, Mode, Workload
 
-    _, _, override_selector = override.parse_override_spec(override_spec)
+    linear_selector: str | None = None
+    if override_spec is not None:
+        _, _, linear_selector = override.parse_override_spec(override_spec)
+    non_mma_selector: str | None = None
+    if non_mma_override_spec is not None:
+        _, _, non_mma_selector = override.parse_non_mma_override_spec(non_mma_override_spec)
+
     rrec = read_record(reference_dir / "record.json")
 
     if target_run_dir is not None:
@@ -1245,9 +1780,15 @@ def run_eval_kernel(
             cross_generation=cross_generation,
         )
 
-    override_component = Component("linear_override", override_spec, "override")
-    base_components = tuple(c for c in base_stack.components if c.role != "linear_override")
-    override_components = base_components + (override_component,)
+    base_components = tuple(
+        c for c in base_stack.components if c.role not in ("linear_override", "non_mma_override")
+    )
+    added_components: list[Any] = []
+    if override_spec is not None:
+        added_components.append(Component("linear_override", override_spec, "override"))
+    if non_mma_override_spec is not None:
+        added_components.append(Component("non_mma_override", non_mma_override_spec, "override"))
+    override_components = base_components + tuple(added_components)
     override_stack = dataclasses.replace(base_stack, components=override_components)
 
     sites = load_site_list(sites_path)
@@ -1282,15 +1823,32 @@ def run_eval_kernel(
         harness = Tier1Harness(model, inv, sites, device)
 
         if steps is not None:
-            eval_steps = list(steps)
-            for s in eval_steps:
+            eval_steps: list[str] = []
+            for s in steps:
                 st = sites.step(s)
                 if set(st.inputs) & EXTERNAL_INPUTS:
                     raise ValueError(
                         f"{s} is fed by tokens or positions; tier 1 replays operators on recorded tensors"
                     )
+                if compute_class != "all" and st.compute_class.value != compute_class:
+                    continue
+                eval_steps.append(s)
+            if not eval_steps:
+                raise ValueError(
+                    f"none of the requested steps {list(steps)} match compute_class={compute_class!r}"
+                )
         else:
-            eval_steps = _infer_eval_steps(model, inv, sites, override_spec, override_selector, override)
+            eval_steps = _infer_eval_steps(
+                model,
+                inv,
+                sites,
+                override,
+                override_spec=override_spec,
+                linear_selector=linear_selector,
+                non_mma_override_spec=non_mma_override_spec,
+                non_mma_selector=non_mma_selector,
+                compute_class=compute_class,
+            )
 
         baseline_by_prompt: dict[str, dict[str, dict[str, Any]]] = {}
         if baseline_replay is not None:
@@ -1322,8 +1880,11 @@ def run_eval_kernel(
             baseline_seconds = time.perf_counter() - t_base0
             baseline_source = "tier1_replay"
 
-        # Apply the linear override in place on the same CPU-loaded model and refresh harness module maps.
-        override.apply_linear_override(model, override_spec)
+        # Apply linear and/or non-MMA overrides in place on the CPU-loaded model and refresh harness maps.
+        if override_spec is not None:
+            override.apply_linear_override(model, override_spec)
+        if non_mma_override_spec is not None:
+            override.apply_non_mma_override(model, non_mma_override_spec)
         harness.modules = dict(model.named_modules())
         harness._on_device.clear()
 
@@ -1352,9 +1913,12 @@ def run_eval_kernel(
             load_seconds=load_seconds,
             baseline_seconds=baseline_seconds,
             override_seconds=override_seconds,
+            sites=sites,
         )
         tier1_raw = {
             "override_spec": override_spec,
+            "non_mma_override_spec": non_mma_override_spec,
+            "compute_class": compute_class,
             "eval_steps": eval_steps,
             "baseline_source": baseline_source,
             "prompts": {
@@ -1395,7 +1959,7 @@ def run_eval_kernel(
 
         tier2_run_dir = out_dir / "tier2_run"
         t_run0 = time.perf_counter()
-        # HFExecutor.__init__ calls realize_components(model, components, settings), which applies linear_override.
+        # HFExecutor.__init__ calls realize_components(model, components, settings), which applies overrides.
         model = load_model(model_path, dict(override_stack.settings), device, override_stack.components)
         started = datetime.now(timezone.utc).isoformat()
         outputs = HFExecutor(
@@ -1415,15 +1979,23 @@ def run_eval_kernel(
             {
                 "continuations_from": resolved_cont,
                 "reference_run": str(reference_dir),
-                "linear_override": override_spec,
             }
         )
+        if override_spec is not None:
+            env["linear_override"] = override_spec
+        if non_mma_override_spec is not None:
+            env["non_mma_override"] = non_mma_override_spec
+        swap_parts: list[str] = []
+        if override_spec is not None:
+            swap_parts.append(f"linear_override:{override_spec}")
+        if non_mma_override_spec is not None:
+            swap_parts.append(f"non_mma_override:{non_mma_override_spec}")
         override_swap = Swap(
-            name=f"linear_override:{override_spec}",
+            name="+".join(swap_parts),
             kind=SwapKind.KERNEL,
             side=Side.TARGET,
             levels=(Level.L1_KERNEL, Level.L2_OPERATOR),
-            components=(override_component,),
+            components=tuple(added_components),
         )
         record = RunRecord(
             run_id=tier2_run_dir.name,
@@ -1463,6 +2035,8 @@ def run_eval_kernel(
 
     summary: dict[str, Any] = {
         "override_spec": override_spec,
+        "non_mma_override_spec": non_mma_override_spec,
+        "compute_class": compute_class,
         "tier": tier,
         "device": device,
         "reference_dir": str(reference_dir),
@@ -1481,6 +2055,7 @@ def run_eval_kernel(
 
 
 __all__ = [
+    "VALID_COMPUTE_CLASSES",
     "render_drilldown_markdown",
     "render_drilldown_terminal",
     "render_eval_kernel_markdown",
@@ -1488,6 +2063,7 @@ __all__ = [
     "run_drilldown",
     "run_eval_kernel",
     "site_type_of",
+    "suggest_non_mma_selector_for_site_type",
     "suggest_selector_for_site_type",
     "summarize_replay",
 ]

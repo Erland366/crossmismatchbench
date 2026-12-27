@@ -8,9 +8,9 @@ features. A feature that a probe could not determine stays None.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class RoundingMode(str, Enum):
@@ -65,3 +65,96 @@ class L0Probe(Protocol):
     spec: PrimitiveSpec
 
     def run(self, cases: tuple[L0Case, ...]) -> tuple[L0Result, ...]: ...
+
+
+class L0SuiteKind(str, Enum):
+    """Separates strict bit-exact non-MMA parity probes from graded MMA boundary probes."""
+
+    NON_MMA = "non_mma"
+    MMA = "mma"
+
+
+@dataclass(frozen=True)
+class L0OpVerdict:
+    """Comparison verdict for one L0 probe op.
+
+    For `L0SuiteKind.NON_MMA`, `status` is strictly `"PASS"` iff `diff_elements == 0`
+    (and all outputs are finite), else `"FAIL"`. For `L0SuiteKind.MMA`, `status` is
+    `"GRADED"` (never failing on non-zero bit diff).
+    """
+
+    op_name: str
+    suite: L0SuiteKind
+    status: str  # "PASS" | "FAIL" | "GRADED"
+    dtype: str
+    shape: tuple[int, ...]
+    elements: int
+    diff_elements: int
+    diff_frac: float
+    bit_exact: bool
+    mse: float | None
+    rmse: float | None
+    max_abs: float | None
+    ref_sha256: str
+    tgt_sha256: str
+    ref_all_finite: bool = True
+    tgt_all_finite: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "op_name": self.op_name,
+            "suite": self.suite.value,
+            "status": self.status,
+            "dtype": self.dtype,
+            "shape": list(self.shape),
+            "elements": self.elements,
+            "diff_elements": self.diff_elements,
+            "diff_frac": self.diff_frac,
+            "bit_exact": self.bit_exact,
+            "mse": self.mse,
+            "rmse": self.rmse,
+            "max_abs": self.max_abs,
+            "ref_sha256": self.ref_sha256,
+            "tgt_sha256": self.tgt_sha256,
+            "ref_all_finite": self.ref_all_finite,
+            "tgt_all_finite": self.tgt_all_finite,
+        }
+
+
+@dataclass(frozen=True)
+class L0SuiteReport:
+    """Two-gate L0 comparison report: strict non-MMA parity gate + graded MMA boundary."""
+
+    non_mma_status: str  # "PASS" | "FAIL" | "SKIPPED"
+    mma_status: str  # "GRADED" | "SKIPPED"
+    non_mma_verdicts: tuple[L0OpVerdict, ...]
+    mma_verdicts: tuple[L0OpVerdict, ...]
+    failing_ops: tuple[str, ...]
+    reference_dir: str = ""
+    target_dir: str = ""
+    reference_meta: dict[str, Any] = field(default_factory=dict)
+    target_meta: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def all_non_mma_bit_exact(self) -> bool:
+        return self.non_mma_status == "PASS"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "reference_dir": self.reference_dir,
+            "target_dir": self.target_dir,
+            "reference_meta": dict(self.reference_meta),
+            "target_meta": dict(self.target_meta),
+            "non_mma": {
+                "status": self.non_mma_status,
+                "failing_ops": list(self.failing_ops),
+                "ops": [v.to_dict() for v in self.non_mma_verdicts],
+            },
+            "mma": {
+                "status": self.mma_status,
+                "ops": [v.to_dict() for v in self.mma_verdicts],
+            },
+            "non_mma_status": self.non_mma_status,
+            "mma_status": self.mma_status,
+            "failing_ops": list(self.failing_ops),
+        }

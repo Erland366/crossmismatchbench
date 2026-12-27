@@ -37,6 +37,89 @@ class OperatorKind(str, Enum):
     OTHER = "other"
 
 
+class ComputeClass(str, Enum):
+    """Hardware execution class separating cheap bit-exact non-MMA ops from MMA boundaries."""
+
+    NON_MMA = "non_mma"
+    MMA = "mma"
+    MMA_HYBRID = "mma_hybrid"
+
+
+DEFAULT_COMPUTE_CLASS: dict[OperatorKind, ComputeClass] = {
+    OperatorKind.EMBEDDING: ComputeClass.NON_MMA,
+    OperatorKind.NORM: ComputeClass.NON_MMA,
+    OperatorKind.SOFTMAX: ComputeClass.NON_MMA,
+    OperatorKind.ROTARY: ComputeClass.NON_MMA,
+    OperatorKind.ACTIVATION: ComputeClass.NON_MMA,
+    OperatorKind.RESIDUAL: ComputeClass.NON_MMA,
+    OperatorKind.TOP_K: ComputeClass.NON_MMA,
+    OperatorKind.SAMPLING: ComputeClass.NON_MMA,
+    OperatorKind.OTHER: ComputeClass.NON_MMA,
+    OperatorKind.GEMM: ComputeClass.MMA,
+    OperatorKind.GROUPED_GEMM: ComputeClass.MMA,
+    OperatorKind.LM_HEAD: ComputeClass.MMA,
+    OperatorKind.ROUTER: ComputeClass.MMA,
+    OperatorKind.ATTENTION: ComputeClass.MMA_HYBRID,
+}
+
+_SITE_TYPE_COMPUTE_CLASS: dict[str, ComputeClass] = {
+    # Non-MMA (vector / scalar / reduction / indexing)
+    "embed": ComputeClass.NON_MMA,
+    "rope_table": ComputeClass.NON_MMA,
+    "attn_norm": ComputeClass.NON_MMA,
+    "mlp_norm": ComputeClass.NON_MMA,
+    "attn.q_norm": ComputeClass.NON_MMA,
+    "attn.k_norm": ComputeClass.NON_MMA,
+    "final_norm": ComputeClass.NON_MMA,
+    "attn.rope": ComputeClass.NON_MMA,
+    "attn.softmax": ComputeClass.NON_MMA,
+    "mlp.act": ComputeClass.NON_MMA,
+    "attn_residual": ComputeClass.NON_MMA,
+    "mlp_residual": ComputeClass.NON_MMA,
+    "moe.route_weights": ComputeClass.NON_MMA,
+    "moe.route_experts": ComputeClass.NON_MMA,
+    # MMA (matrix-core / tensor-core GEMMs)
+    "attn.q": ComputeClass.MMA,
+    "attn.k": ComputeClass.MMA,
+    "attn.v": ComputeClass.MMA,
+    "attn.o": ComputeClass.MMA,
+    "mlp.gate": ComputeClass.MMA,
+    "mlp.up": ComputeClass.MMA,
+    "mlp.down": ComputeClass.MMA,
+    "lm_head": ComputeClass.MMA,
+    "moe.router_logits": ComputeClass.MMA,
+    "moe.experts": ComputeClass.MMA,
+    # Hybrid MMA + non-MMA (fused QK^T/PV + softmax/exp2)
+    "attn.sdpa": ComputeClass.MMA_HYBRID,
+}
+
+
+def default_compute_class(op: OperatorKind) -> ComputeClass:
+    """Default 3-way hardware compute class for an operator kind."""
+    return DEFAULT_COMPUTE_CLASS[op]
+
+
+def compute_class_for_site_type(
+    site_type: str,
+    sites: "SiteList | None" = None,
+) -> ComputeClass:
+    """Resolve `ComputeClass` for a layer-stripped site type (retroactively or via `SiteList`)."""
+    if sites is not None:
+        for s in sites.steps:
+            st = s.id.split(".", 1)[1] if s.id.startswith("L") and "." in s.id and s.id[1 : s.id.index(".")].isdigit() else s.id
+            if st == site_type:
+                assert s.compute_class is not None
+                return s.compute_class
+    if site_type in _SITE_TYPE_COMPUTE_CLASS:
+        return _SITE_TYPE_COMPUTE_CLASS[site_type]
+    low = site_type.lower()
+    if any(tok in low for tok in ("sdpa", "attention", "flash")):
+        return ComputeClass.MMA_HYBRID
+    if any(tok in low for tok in ("gemm", "proj", "lm_head", "router_logits", "experts", "mlp.down", "mlp.up", "mlp.gate")):
+        return ComputeClass.MMA
+    return ComputeClass.NON_MMA
+
+
 @dataclass(frozen=True)
 class Step:
     """One operator site: a math step with its inputs (other step ids or "tokens")."""
@@ -46,6 +129,11 @@ class Step:
     math: str
     inputs: tuple[str, ...]
     shape: tuple[str, ...]
+    compute_class: ComputeClass | None = None
+
+    def __post_init__(self) -> None:
+        cc = default_compute_class(self.op) if self.compute_class is None else ComputeClass(self.compute_class)
+        object.__setattr__(self, "compute_class", cc)
 
 
 @dataclass(frozen=True)
@@ -87,6 +175,13 @@ class SiteList:
                     out[inp].append(s.id)
         return {k: tuple(v) for k, v in out.items()}
 
+    def steps_in_class(self, compute_class: ComputeClass | str) -> tuple[Step, ...]:
+        cc = ComputeClass(compute_class)
+        return tuple(s for s in self.steps if s.compute_class is cc)
+
+    def step_ids_in_class(self, compute_class: ComputeClass | str) -> tuple[str, ...]:
+        return tuple(s.id for s in self.steps_in_class(compute_class))
+
 
 def expand_layers(items: Iterable[dict[str, Any]], n_layers: int, first_input: str) -> list[dict[str, Any]]:
     """Repeat layer templates, substituting {i} and {layer_input}. The last item of a
@@ -117,10 +212,12 @@ def _substitute(obj: Any, subst: dict[str, str]) -> Any:
 
 
 def _step(d: dict[str, Any]) -> Step:
-    unknown = set(d) - {"id", "op", "math", "inputs", "shape"}
+    unknown = set(d) - {"id", "op", "math", "inputs", "shape", "compute_class"}
     if unknown:
         raise ValueError(f"step {d.get('id')!r} has unknown fields {sorted(unknown)}")
-    return Step(d["id"], OperatorKind(d["op"]), d["math"], tuple(d["inputs"]), tuple(d["shape"]))
+    op = OperatorKind(d["op"])
+    cc = ComputeClass(d["compute_class"]) if "compute_class" in d else default_compute_class(op)
+    return Step(d["id"], op, d["math"], tuple(d["inputs"]), tuple(d["shape"]), cc)
 
 
 def load_site_list(path: Path) -> SiteList:

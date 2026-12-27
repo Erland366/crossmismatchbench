@@ -173,7 +173,7 @@ def _render_drilldown_section(summary: Mapping[str, Any]) -> list[str]:
     kind = str(summary.get("kind", "matched"))
 
     lines = [
-        "## PyTorch Operator Drill-Down Handoff",
+        "## Two-Stage Drill-Down Handoff (Non-MMA Parity First, MMA Boundary Second)",
         "",
     ]
     if count == 0:
@@ -188,7 +188,9 @@ def _render_drilldown_section(summary: Mapping[str, Any]) -> list[str]:
             f"`drilldown_prompts.json` lists **{count}** prompt(s) ordered for investigation "
             "(task flips lost first, then task flips gained, then remaining reply mismatches). "
             "Each entry carries `id`, `input_ids`, and `continuation` so it can be passed directly "
-            "to the PyTorch score-mode capture and replay scripts to isolate which operator site introduces the mismatch:",
+            "to the PyTorch score-mode capture scripts, followed by a two-stage replay and verification handoff:",
+            "",
+            "### Capture Reference & Target Score Runs",
             "",
             "1. **Capture reference operator inputs on the NVIDIA reference GPU** (`scripts/run_workload.py`, score mode):",
             "```bash",
@@ -218,15 +220,52 @@ def _render_drilldown_section(summary: Mapping[str, Any]) -> list[str]:
             f"  --sites sites/<model>.yaml --inventory inventories/<model>/hf-{tgt_vendor}.yaml",
             "```",
             "",
-            "3. **Replay reference inputs into target operators to separate local vs accumulated mismatch** (`scripts/replay_local.py`):",
+            "### Stage 1 — Non-MMA Parity Gate (zero-tolerance, fix ~1x bugs first)",
+            "",
+            "Verify that all non-MMA sites (norms, RoPE, SiLU, softmax, residual adds) are bit-exact before budgeting matrix-engine differences:",
             "```bash",
-            "python scripts/replay_local.py \\",
+            "cmb drilldown --class non_mma \\",
             "  --reference runs/drilldown-ref --target-run runs/drilldown-tgt \\",
             f"  --kind {kind} --model-path <hf-snapshot-dir> \\",
             "  --sites sites/<model>.yaml \\",
             "  --reference-inventory inventories/<model>/hf-nvidia.yaml \\",
             f"  --target-inventory inventories/<model>/hf-{tgt_vendor}.yaml \\",
-            "  --out runs/drilldown-tgt/replay.json",
+            "  --prompts-json <comparison-dir>/drilldown_prompts.json \\",
+            "  --out runs/drilldown-non-mma",
+            "```",
+            "",
+            "If any non-MMA site fails bit-exactness, test a drop-in non-MMA fix before moving to Stage 2:",
+            "```bash",
+            "cmb eval-kernel \\",
+            "  --reference runs/drilldown-ref --target-run runs/drilldown-tgt \\",
+            "  --model-path <hf-snapshot-dir> --sites sites/<model>.yaml \\",
+            f"  --inventory inventories/<model>/hf-{tgt_vendor}.yaml \\",
+            "  --non-mma-override <module:fn>@all_norms --tier both \\",
+            "  --out runs/eval-non-mma",
+            "```",
+            "",
+            "### Stage 2 — MMA Boundary Budget (graded)",
+            "",
+            "Once Stage 1 passes bit-exactness, isolate and budget graded MMA (GEMM / attention) site differences:",
+            "```bash",
+            "cmb drilldown --class mma \\",
+            "  --reference runs/drilldown-ref --target-run runs/drilldown-tgt \\",
+            f"  --kind {kind} --model-path <hf-snapshot-dir> \\",
+            "  --sites sites/<model>.yaml \\",
+            "  --reference-inventory inventories/<model>/hf-nvidia.yaml \\",
+            f"  --target-inventory inventories/<model>/hf-{tgt_vendor}.yaml \\",
+            "  --prompts-json <comparison-dir>/drilldown_prompts.json \\",
+            "  --out runs/drilldown-mma",
+            "```",
+            "",
+            "Evaluate a candidate drop-in MMA kernel override on Tier 1 and Tier 2:",
+            "```bash",
+            "cmb eval-kernel \\",
+            "  --reference runs/drilldown-ref --target-run runs/drilldown-tgt \\",
+            "  --model-path <hf-snapshot-dir> --sites sites/<model>.yaml \\",
+            f"  --inventory inventories/<model>/hf-{tgt_vendor}.yaml \\",
+            "  --override <module:fn>@down_proj --tier both \\",
+            "  --out runs/eval-mma",
             "```",
         ]
     )
@@ -719,6 +758,7 @@ def render_terminal_summary(summary: Mapping[str, Any]) -> str:
 
     dd_count = int(summary.get("drilldown_count", 0))
     lines.append(
-        f"Drill-down:   {dd_count} prompt(s) -> drilldown_prompts.json (full report: report.md)"
+        f"Drill-down:   {dd_count} prompt(s) -> drilldown_prompts.json "
+        "(stage 1: cmb drilldown --class non_mma; stage 2: --class mma; full report: report.md)"
     )
     return "\n".join(lines)

@@ -1,5 +1,6 @@
-"""Drop-in linear kernel override plug-in (ADR 0005, tier 1 and tier 2).
+"""Drop-in linear and non-MMA kernel override plug-ins (ADR 0005, tier 1 and tier 2).
 
+Linear overrides (`linear_override`):
 Allows any Python/Triton/HIP linear kernel implementing the callable contract:
 
     fn(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor
@@ -14,11 +15,25 @@ Component spec syntax:
     "<module_path>:<attr_name>[@<selector>]"
 
 When `@<selector>` is omitted, the default selector is `"all_no_head"`.
-Supported selectors:
+Supported linear selectors:
     all                      every nn.Linear
     all_no_head              every nn.Linear except lm_head (and *.lm_head)
     min_k=<int>              every nn.Linear with in_features >= <int>, excluding lm_head
     min_k=<int>,include_head same, including lm_head
+    tok1,tok2,...            comma-separated exact names, suffix names (".<tok>"),
+                             or fnmatch globs
+
+Non-MMA overrides (`non_mma_override`):
+Allows any Python/Triton/HIP non-MMA callable implementing:
+
+    fn(module: nn.Module, *args, **kwargs)  # optional keyword-only site_name: str | None = None
+
+to wrap selected non-`nn.Linear` modules (norms, activations, rotary embeddings)
+in place via `OverrideModule`. When `@<selector>` is omitted, the default selector
+is `"all_norms"`. Supported non-MMA selectors:
+    all_norms                RMSNorm / LayerNorm modules (excluding nn.Linear)
+    all_activations          act_fn or SiLU / GELU / ReLU modules
+    all_non_mma              union of all_norms, all_activations, and rotary embeddings
     tok1,tok2,...            comma-separated exact names, suffix names (".<tok>"),
                              or fnmatch globs
 """
@@ -28,15 +43,18 @@ from __future__ import annotations
 import fnmatch
 import importlib
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
 LinearOverrideFn = Callable[[torch.Tensor, torch.Tensor, torch.Tensor | None], torch.Tensor]
+NonMmaOverrideFn = Callable[..., Any]
 
 DEFAULT_SELECTOR = "all_no_head"
+DEFAULT_NON_MMA_SELECTOR = "all_norms"
 
 
 def adapt_2d_matmul(
@@ -358,3 +376,366 @@ def chunked_fp32_linear(
     if bias is not None:
         acc = acc + bias.float()
     return acc.reshape(*x.shape[:-1], out_features).to(x.dtype)
+
+
+# ---------------------------------------------------------------------------
+# Non-MMA module overrides (norms, activations, rotary embeddings, etc.)
+# ---------------------------------------------------------------------------
+
+
+def _detect_site_name_kwarg(fn: Callable) -> bool:
+    """Check whether `fn` explicitly accepts a `site_name` keyword argument.
+
+    Unlike `_detect_optional_kwargs`, a bare `**kwargs` parameter does NOT
+    enable `site_name` injection, because non-MMA callables such as
+    `fp32_module(module, *args, **kwargs)` forward `**kwargs` directly to the
+    wrapped `module`.
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    kw_ok = {inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD}
+    return "site_name" in params and params["site_name"].kind in kw_ok
+
+
+def _load_callable(module_path: str, attr_name: str, *, label: str) -> Callable[..., Any]:
+    """Import `module_path`, resolve dotted `attr_name`, and verify it is callable."""
+    if not module_path or not attr_name:
+        raise ValueError(f"{label} requires non-empty module_path and attr_name, got {module_path!r}:{attr_name!r}")
+    try:
+        obj: object = importlib.import_module(module_path)
+    except Exception as exc:
+        raise ValueError(f"{label}: could not import module {module_path!r}: {exc}") from exc
+
+    parts = attr_name.split(".")
+    if any(not part for part in parts):
+        raise ValueError(f"{label}: invalid attr_name {attr_name!r} for module {module_path!r}")
+    for part in parts:
+        if not hasattr(obj, part):
+            raise ValueError(f"{label}: module {module_path!r} has no attribute {attr_name!r}")
+        obj = getattr(obj, part)
+
+    if not callable(obj):
+        raise ValueError(f"{label}: {module_path}:{attr_name} is not callable (got {type(obj).__name__})")
+    return obj
+
+
+def parse_non_mma_override_spec(spec: str) -> tuple[str, str, str]:
+    """Parse '<module_path>:<attr_name>[@<selector>]' with default selector 'all_norms'."""
+    module_path, attr_name, selector = parse_override_spec(spec)
+    if "@" not in spec:
+        selector = DEFAULT_NON_MMA_SELECTOR
+    return module_path, attr_name, selector
+
+
+class OverrideModule(nn.Module):
+    """Drop-in wrapper for any non-`nn.Linear` module that routes forward through `fn`."""
+
+    def __init__(
+        self,
+        mod: nn.Module,
+        fn: NonMmaOverrideFn,
+        *,
+        spec: str,
+        module_name: str = "",
+    ) -> None:
+        super().__init__()
+        if not isinstance(mod, nn.Module):
+            raise TypeError(f"OverrideModule requires an nn.Module, got {type(mod).__name__}")
+        if isinstance(mod, (nn.Linear, OverrideLinear)) or hasattr(mod, "_cmb_linear_override"):
+            raise TypeError(
+                f"OverrideModule wraps non-nn.Linear modules; use linear_override for {type(mod).__name__}"
+            )
+        if isinstance(mod, OverrideModule) or hasattr(mod, "_cmb_non_mma_override"):
+            existing = getattr(mod, "_cmb_non_mma_override", "<unknown>")
+            raise ValueError(
+                f"non_mma_override: module {module_name or '<unnamed>'!r} already has an override "
+                f"({existing!r}); double-overriding is not allowed"
+            )
+        if not callable(fn):
+            raise TypeError(f"OverrideModule requires a callable fn, got {type(fn).__name__}")
+        self.original = mod
+        self.fn = fn
+        self.override_spec = spec
+        self.module_name = module_name
+        self._cmb_non_mma_override = spec
+        self._pass_site_name = _detect_site_name_kwarg(fn)
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            modules = self.__dict__.get("_modules")
+            if modules is not None and "original" in modules:
+                original = modules["original"]
+                if original is not None:
+                    return getattr(original, name)
+            raise
+
+    def forward(self, *args: Any, **kwargs: Any) -> Any:
+        if self._pass_site_name and "site_name" not in kwargs:
+            out = self.fn(self.original, *args, site_name=self.module_name, **kwargs)
+        else:
+            out = self.fn(self.original, *args, **kwargs)
+
+        first_tensor = args[0] if args and isinstance(args[0], torch.Tensor) else None
+        if first_tensor is not None:
+            label = self.module_name or "<unnamed>"
+            if isinstance(out, torch.Tensor):
+                if out.device != first_tensor.device:
+                    raise ValueError(
+                        f"non_mma_override {self.override_spec!r} on {label}: "
+                        f"expected output device {first_tensor.device}, got {out.device}"
+                    )
+            elif isinstance(out, tuple):
+                for idx, item in enumerate(out):
+                    if isinstance(item, torch.Tensor) and item.device != first_tensor.device:
+                        raise ValueError(
+                            f"non_mma_override {self.override_spec!r} on {label}: "
+                            f"expected output[{idx}] device {first_tensor.device}, got {item.device}"
+                        )
+        return out
+
+    def extra_repr(self) -> str:
+        return f"original_type={type(self.original).__name__}, override_spec={self.override_spec!r}"
+
+
+def _unwrap_non_mma(mod: nn.Module) -> nn.Module:
+    return mod.original if isinstance(mod, OverrideModule) else mod
+
+
+def _is_linear_like(mod: nn.Module) -> bool:
+    return isinstance(mod, (nn.Linear, OverrideLinear)) or hasattr(mod, "_cmb_linear_override")
+
+
+def _is_norm_module(name: str, mod: nn.Module) -> bool:
+    if _is_linear_like(mod):
+        return False
+    target = _unwrap_non_mma(mod)
+    cls_lower = type(target).__name__.lower()
+    if "rmsnorm" in cls_lower or "layernorm" in cls_lower:
+        return True
+    is_leaf = len(target._modules) == 0
+    name_lower = name.lower()
+    return is_leaf and (name_lower.endswith("norm") or name_lower.endswith("layernorm"))
+
+
+def _is_activation_module(name: str, mod: nn.Module) -> bool:
+    if _is_linear_like(mod):
+        return False
+    target = _unwrap_non_mma(mod)
+    if isinstance(target, (nn.SiLU, nn.GELU, nn.ReLU)):
+        return True
+    return name.endswith("act_fn")
+
+
+def _is_rotary_module(name: str, mod: nn.Module) -> bool:
+    if _is_linear_like(mod):
+        return False
+    target = _unwrap_non_mma(mod)
+    if "rotaryembedding" in type(target).__name__.lower():
+        return True
+    return name.endswith("rotary_emb")
+
+
+def _is_non_mma_candidate(name: str, mod: nn.Module) -> bool:
+    return (
+        _is_norm_module(name, mod)
+        or _is_activation_module(name, mod)
+        or _is_rotary_module(name, mod)
+    )
+
+
+def _iter_model_modules(model: nn.Module) -> Iterator[tuple[str, nn.Module]]:
+    """Yield `(name, mod)` across `model` without descending into `OverrideModule.original`."""
+    seen: set[int] = set()
+
+    def walk(mod: nn.Module, prefix: str) -> Iterator[tuple[str, nn.Module]]:
+        mod_id = id(mod)
+        if mod_id in seen:
+            return
+        seen.add(mod_id)
+        yield prefix, mod
+        if isinstance(mod, OverrideModule):
+            return
+        for child_name, child in mod._modules.items():
+            if child is None:
+                continue
+            sub = f"{prefix}.{child_name}" if prefix else child_name
+            yield from walk(child, sub)
+
+    yield from walk(model, "")
+
+
+def _build_non_mma_selector_predicate(selector: str) -> Callable[[str, nn.Module], bool]:
+    sel = selector.strip()
+    if not sel:
+        raise ValueError("non_mma_override selector must be non-empty")
+    if sel == "all_norms":
+        return _is_norm_module
+    if sel == "all_activations":
+        return _is_activation_module
+    if sel == "all_non_mma":
+        return _is_non_mma_candidate
+
+    parts = [p.strip() for p in sel.split(",")]
+    if any(not p for p in parts):
+        raise ValueError(f"non_mma_override selector {selector!r} contains an empty token")
+
+    def match_token(tok: str, name: str, mod: nn.Module) -> bool:
+        if tok == "all_norms":
+            return _is_norm_module(name, mod)
+        if tok == "all_activations":
+            return _is_activation_module(name, mod)
+        if tok == "all_non_mma":
+            return _is_non_mma_candidate(name, mod)
+        return name == tok or name.endswith("." + tok) or fnmatch.fnmatch(name, tok)
+
+    return lambda name, mod: any(match_token(tok, name, mod) for tok in parts)
+
+
+def select_non_mma_modules(model: nn.Module, selector: str) -> list[str]:
+    """Return names of non-MMA modules in `model` matching `selector`.
+
+    Raises ValueError if any matching module is an `nn.Linear`/`OverrideLinear`,
+    is already an `OverrideModule` (double override), is the root `""` module,
+    or if zero modules match.
+    """
+    predicate = _build_non_mma_selector_predicate(selector)
+    all_modules = list(_iter_model_modules(model))
+    selected: list[str] = []
+    for name, mod in all_modules:
+        if not predicate(name, mod):
+            continue
+        if not name:
+            raise ValueError(
+                f"non_mma_override selector {selector!r} matched the root '' module; "
+                "cannot replace the root module in place"
+            )
+        if _is_linear_like(mod):
+            raise ValueError(
+                f"non_mma_override selector {selector!r} matched linear module {name!r} "
+                f"({type(mod).__name__}); use linear_override for nn.Linear modules"
+            )
+        if isinstance(mod, OverrideModule) or hasattr(mod, "_cmb_non_mma_override"):
+            existing = getattr(mod, "_cmb_non_mma_override", "<unknown>")
+            raise ValueError(
+                f"non_mma_override: module {name!r} already has an override ({existing!r}); "
+                "double-overriding is not allowed"
+            )
+        selected.append(name)
+
+    if not selected:
+        candidates = [name for name, mod in all_modules if name and _is_non_mma_candidate(name, mod)]
+        sample = candidates[:8]
+        raise ValueError(
+            f"non_mma_override selector {selector!r} matched 0 non-MMA modules "
+            f"(model has {len(candidates)} candidate non-MMA modules; sample: {sample})"
+        )
+    return selected
+
+
+def apply_non_mma_override(
+    model: nn.Module,
+    spec: str,
+    *,
+    fn: NonMmaOverrideFn | None = None,
+) -> list[str]:
+    """Apply a non-MMA override spec to `model` in place, returning replaced module names."""
+    module_path, attr_name, selector = parse_non_mma_override_spec(spec)
+    if fn is None:
+        callable_fn = _load_callable(module_path, attr_name, label="non_mma_override")
+    else:
+        if not callable(fn):
+            raise ValueError(
+                f"non_mma_override: provided fn for {spec!r} is not callable (got {type(fn).__name__})"
+            )
+        callable_fn = fn
+
+    targets = select_non_mma_modules(model, selector)
+    modules = dict(model.named_modules())
+    for name in targets:
+        if not name:
+            raise ValueError("non_mma_override: cannot replace a root module in place")
+        parent_name, _, child = name.rpartition(".")
+        parent = modules[parent_name] if parent_name else model
+        target_mod = modules[name]
+        setattr(parent, child, OverrideModule(target_mod, callable_fn, spec=spec, module_name=name))
+    return targets
+
+
+def fp32_rmsnorm(module: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    """Reference non-MMA override: deterministic IEEE FP32 RMSNorm cast back to `x.dtype`."""
+    eps = getattr(module, "variance_epsilon", None)
+    if eps is None:
+        eps = getattr(module, "eps", None)
+    if eps is None:
+        eps = 1e-6
+    xf = x.float()
+    var = xf.pow(2).mean(-1, keepdim=True)
+    y = xf * torch.rsqrt(var + eps)
+    weight = getattr(module, "weight", None)
+    if weight is not None:
+        y = y * weight.float()
+    return y.to(x.dtype)
+
+
+def fp32_activation(module: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    """Reference non-MMA override: run activation module in FP32 and cast back to `x.dtype`."""
+    return module(x.float()).to(x.dtype)
+
+
+def fp32_module(module: nn.Module, *args: Any, **kwargs: Any) -> Any:
+    """Reference non-MMA override: run `module` on FP32 floating inputs and cast outputs back.
+
+    Delegates RMSNorm modules to `fp32_rmsnorm` and `nn.LayerNorm` to FP32
+    `F.layer_norm` so low-precision module weights do not mismatch FP32 inputs.
+    """
+    if "rmsnorm" in type(module).__name__.lower():
+        if len(args) == 1 and not kwargs and isinstance(args[0], torch.Tensor):
+            return fp32_rmsnorm(module, args[0])
+        if (
+            not args
+            and len(kwargs) == 1
+            and "hidden_states" in kwargs
+            and isinstance(kwargs["hidden_states"], torch.Tensor)
+        ):
+            return fp32_rmsnorm(module, kwargs["hidden_states"])
+
+    if isinstance(module, nn.LayerNorm) and len(args) == 1 and not kwargs and isinstance(args[0], torch.Tensor):
+        x = args[0]
+        w = module.weight.float() if module.weight is not None else None
+        b = module.bias.float() if module.bias is not None else None
+        return F.layer_norm(x.float(), module.normalized_shape, w, b, module.eps).to(x.dtype)
+
+    orig_dtype: torch.dtype | None = None
+    fp32_args = []
+    for arg in args:
+        if isinstance(arg, torch.Tensor) and arg.is_floating_point():
+            if orig_dtype is None:
+                orig_dtype = arg.dtype
+            fp32_args.append(arg.float())
+        else:
+            fp32_args.append(arg)
+
+    fp32_kwargs = {}
+    for key, val in kwargs.items():
+        if isinstance(val, torch.Tensor) and val.is_floating_point():
+            if orig_dtype is None:
+                orig_dtype = val.dtype
+            fp32_kwargs[key] = val.float()
+        else:
+            fp32_kwargs[key] = val
+
+    out = module(*fp32_args, **fp32_kwargs)
+    if orig_dtype is None:
+        return out
+    if isinstance(out, torch.Tensor):
+        return out.to(orig_dtype) if out.is_floating_point() else out
+    if isinstance(out, tuple):
+        return tuple(
+            item.to(orig_dtype) if isinstance(item, torch.Tensor) and item.is_floating_point() else item
+            for item in out
+        )
+    return out
